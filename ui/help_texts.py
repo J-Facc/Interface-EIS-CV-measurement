@@ -37,6 +37,46 @@ PEAK_GLOSSARY = {
     "gamma_peak_hi95_Ohm": ("Borne haute de l'intervalle de crédibilité à 95 % de γ au sommet du pic.", "Ω"),
 }
 
+OPTIONAL_PEAK_GLOSSARY = {
+    "PFRT_p": ("Probabilité (0–1) qu'un pic existe à cette position : plus grande valeur du PFRT à "
+               "±fit.drt.peaks.pfrt_window_dec décade (calcul optionnel PFRT).", "—"),
+    "ensemble_stability_pct": ("Part, pondérée par leur probabilité a posteriori, des DRT de l'ensemble PFRT "
+                               "(régularisation ×0,1 à ×10) qui montrent ce pic à ±stability_tol_dec décade.", "%"),
+    "found_in_bayes_drt2": ("Recoupement : la DRT de bayes_drt2 a-t-elle un pic à ±match_tol_dec décade ? "
+                            "(calcul optionnel, exige CmdStan)", "oui / non"),
+}
+
+DUAL_CANDIDATE_GLOSSARY = {
+    "num_peaks": ("Q : nombre de processus (éléments de Havriliak-Negami) du modèle candidat.", "—"),
+    "llh": ("Log-vraisemblance : qualité d'ajustement, augmente TOUJOURS avec Q.", "—"),
+    "bic": ("Critère d'information bayésien k·ln(n) − 2·ln(L) : PLUS BAS = plus plausible ; chaque "
+            "paramètre ajouté coûte ln(n), ce qui favorise les modèles simples.", "—"),
+    "lml": ("Log-vraisemblance marginale (évidence bayésienne) : PLUS HAUT = plus plausible ; pénalise la "
+            "complexité automatiquement (rasoir d'Occam).", "—"),
+    "lml-bic": ("Combinaison de LML et BIC utilisée par hybrid-drt : PLUS HAUT = plus plausible.", "—"),
+    "B_bic": ("Facteur de Bayes normalisé selon BIC : 1 = modèle le plus plausible ; 0,01 = 100 fois moins.", "—"),
+    "B_lml": ("Facteur de Bayes normalisé selon LML.", "—"),
+    "B_lml-bic": ("Facteur de Bayes normalisé selon LML-BIC.", "—"),
+    "is_best": ("Modèle retenu selon fit.drt.dual_fit.criterion.", "booléen"),
+}
+
+DUAL_PROCESS_GLOSSARY = {
+    "Process": ("Numéro du processus, par τ0 croissant (1 = le plus rapide).", "—"),
+    "element": ("Élément(s) du modèle ; « HN1+HN2 » = deux éléments à moins de merge_dec décade fusionnés "
+                "(un même processus coupé en deux par l'ajustement).", "—"),
+    "tau0_s": ("Constante de temps τ0 de l'élément de Havriliak-Negami Z = R/(1 + (jωτ0)^β)^α.", "s"),
+    "tau_peak_s": ("Position du maximum de la γ de l'élément (≠ τ0 quand α < 1).", "s"),
+    "f_peak_Hz": ("1/(2π τ_peak).", "Hz"),
+    "R_Ohm": ("Résistance du processus.", "Ω"),
+    "R_fraction_pct": ("Part de la somme des R de tous les processus.", "%"),
+    "C_F": ("τ0 / R.", "F"),
+    "alpha_asymmetry": ("α : 1 = pic symétrique, < 1 = queue vers les τ courts.", "—"),
+    "beta_broadening": ("β : 1 = RC idéal (γ infiniment étroite), plus petit = pic plus large.", "—"),
+    "near_ideal_RC": ("β ≥ near_ideal_beta : γ très étroite et très haute ; son aire R reste juste.", "booléen"),
+    "inside_measured_range": ("τ0 entre 1/(2π f_max) et 1/(2π f_min).", "booléen"),
+    "merged": ("Vrai si des éléments ont été fusionnés.", "booléen"),
+}
+
 PEAK_TABLE_SUMMARY_GLOSSARY = {
     "R_pol": ("Résistance de polarisation = ∫ max(γ, 0) d ln τ sur toute la grille τ.", "Ω"),
     "R_pol_peaks_sum": ("Somme des R_peak de tous les pics.", "Ω"),
@@ -163,6 +203,36 @@ KK_HOW_TO_READ = {
          "RC idéal (Debye) étroit est mal décrit par une grille de τ fixés : petits résidus "
          "oscillants sans violation réelle. Le verdict est signalé, jamais excluant : le spectre reste "
          "analysé."),
+    ],
+}
+
+
+OPTIONAL_HOW_TO_READ = {
+    "title": "ℹ️ Comment lire les calculs optionnels (PFRT, dual fit, recoupement)",
+    "sections": [
+        ("Ce que montrent ces calculs",
+         "Trois façons de juger si les pics de la DRT sont réels : le PFRT donne une probabilité "
+         "d'existence de chaque pic ; le dual fit cherche combien de processus distincts les données "
+         "justifient vraiment ; le recoupement vérifie qu'un second moteur (bayes_drt2) trouve les "
+         "mêmes pics."),
+        ("Comment ils sont calculés",
+         "PFRT (Huang et al.) : 11 ajustements hybrid-drt avec une régularisation multipliée de 0,1 à "
+         "10, chacun pondéré par sa probabilité a posteriori ; dans chacun, les pics sont cherchés dans "
+         "la courbure et probabilisés ; PFRT(τ) en est la moyenne pondérée. Dual fit : modèles discrets "
+         "à Q = 1, 2, 3… éléments de Havriliak-Negami construits à partir de la DRT, classés par facteurs "
+         "de Bayes (BIC par défaut). Ces calculs refont leur propre ajustement hybrid-drt : ils sont "
+         "possibles même si la DRT principale vient de bayes_drt2."),
+        ("Comment les lire",
+         "PFRT_p proche de 1 et ensemble_stability_pct élevé : pic robuste. PFRT_p faible : pic "
+         "probablement créé par le bruit ou la régularisation. Dual fit : un facteur de Bayes B < 0,05 "
+         "écarte nettement un modèle ; deux modèles à B proches de 1 = choix incertain du nombre de "
+         "processus."),
+        ("Ce qu'il faut surveiller",
+         "Un processus « near_ideal_RC » a une γ très étroite (pic coupé sur le graphique) mais une aire "
+         "juste. Des éléments fusionnés (merged) signalent un processus que l'ajustement a coupé en deux."),
+        ("Limites",
+         "Calculés par défaut sur les spectres MOYENS (les réplicats sur demande). Le recoupement exige "
+         "CmdStan. Les durées annoncées sont des estimations, mesurées ensuite dans la session."),
     ],
 }
 

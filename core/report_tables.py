@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import math
 
+from core.circuit_presets import CPE_SCRIPT_CIRCUIT, cpe_derived
+from core.drt_optional import (CROSSCHECK, DUAL_FIT, OPTIONAL_PEAK_COLUMNS, PFRT, OptionalSettings,
+                                 dual_candidate_rows, dual_process_rows)
 from core.drt_peaks import PEAK_COLUMNS, peak_reproducibility
 from core.experiment import format_concentration, step_sort_key
 from core.results import KK_NONCONFORM, WEIGHTING_LABELS, AnalysisResults
@@ -35,6 +38,9 @@ def rct_rows(results: AnalysisResults, include_means: bool = True) -> list:
     Rct_DRT (aire du pic principal) et Rct DRT du moteur (pic pénultième, contrôle).
     """
     names = param_names(results)
+    # Grandeurs dérivées du CPE (Hsu-Mansfeld, Brug, f caractéristique) : seulement pour le circuit
+    # du script de référence, où le CPE est EXACTEMENT en parallèle avec Rct (hypothèse des formules).
+    derived = (results.eis.circuit or {}).get("expression") == CPE_SCRIPT_CIRCUIT["expression"]
     rows = []
     for rec in sorted(results.eis.spectra.values(), key=_sort_key):
         if rec.is_mean and not include_means:
@@ -44,6 +50,8 @@ def rct_rows(results: AnalysisResults, include_means: bool = True) -> list:
         fit = rec.fit
         for p in names:
             row[p] = fit.params.get(p, math.nan) if fit else math.nan
+        if derived:
+            row.update(cpe_derived(fit.params if fit else {p: math.nan for p in names}))
         row["χ²ᵣ"] = fit.chi2_reduced if fit else math.nan
         row["Convergé"] = (fit.converged if fit else None)
         row["Pondération"] = (fit.weighting if fit else None)
@@ -117,7 +125,7 @@ def peak_rows(results: AnalysisResults, keys=None) -> list:
         for r in table.rows:
             row = {"Spectre": rec.key, "Canal": rec.channel_id, "Électrode": rec.electrode, "Étape": rec.step,
                    "Réplicat": rec.label}
-            row.update({c: r.get(c) for c in PEAK_COLUMNS if c in r})
+            row.update({c: r.get(c) for c in PEAK_COLUMNS + OPTIONAL_PEAK_COLUMNS if c in r})
             rows.append(row)
     return rows
 
@@ -152,6 +160,35 @@ def peak_reproducibility_rows(results: AnalysisResults, gkey: str, match_tol_dec
     reps = [results.eis.spectra[k].drt.peaks if results.eis.spectra.get(k) is not None
             and results.eis.spectra[k].drt is not None else None for k in g.replicate_keys]
     return peak_reproducibility(mean.drt.peaks, reps, match_tol_dec)
+
+
+def optional_status_rows(results: AnalysisResults, keys=None) -> list:
+    """État des calculs optionnels par spectre : fait (durée), résultat principal, échec."""
+    wanted = None if keys is None else set(keys)
+    rows = []
+    for rec in sorted(results.eis.spectra.values(), key=_sort_key):
+        if (wanted is not None and rec.key not in wanted) or rec.drt is None:
+            continue
+        ex, errs = rec.drt.extras, rec.drt.extras.get("optional_errors") or {}
+
+        def state(kind, summary):
+            if kind in errs:
+                return "❌ " + errs[kind]
+            if isinstance(ex.get(kind), dict):
+                return f"✅ {summary(ex[kind])} ({ex[kind].get('duration_s', math.nan):.1f} s)"
+            return "—"
+        rows.append({"Spectre": rec.key, "Réplicat": rec.label,
+                     "PFRT": state(PFRT, lambda d: f"{len(d.get('factors') or [])} DRT"),
+                     "Dual fit": state(DUAL_FIT, lambda d: f"Q = {d.get('best_q')} ({d.get('criterion', '').upper()})"),
+                     "Recoupement bayes_drt2": state(CROSSCHECK, lambda d: f"{len(d.get('peak_tau') or [])} pic(s)")})
+    return rows
+
+
+def dual_fit_tables(results: AnalysisResults, key: str, settings: OptionalSettings = OptionalSettings()) -> tuple:
+    """(candidats, processus) du dual fit d'un spectre — listes vides s'il n'a pas été calculé."""
+    rec = results.eis.spectra.get(key)
+    dual = rec.drt.extras.get(DUAL_FIT) if rec is not None and rec.drt is not None else None
+    return dual_candidate_rows(dual), dual_process_rows(dual, settings)
 
 
 def kk_rows(results: AnalysisResults, keys=None) -> list:

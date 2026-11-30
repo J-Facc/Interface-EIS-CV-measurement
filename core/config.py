@@ -95,6 +95,27 @@ class DRTPeakSettings(BaseModel):
         return self
 
 
+class PFRTSettings(BaseModel):
+    # PFRT d'ensemble (hybrid-drt, calcul OPTIONNEL lancé depuis l'onglet DRT) : facteurs de
+    # régularisation = logspace(log10_min, log10_max, n_factors). Défaut amont : 10⁻¹…10¹, 11.
+    model_config = ConfigDict(extra="forbid")
+
+    log10_min: float = -1.0
+    log10_max: float = 1.0
+    n_factors: int = 11
+
+
+class DualFitSettings(BaseModel):
+    # Dual fit (hybrid-drt, calcul OPTIONNEL) : critère de choix du nombre de processus
+    # (bic : conservateur, défaut ; lml ; lml-bic), fusion des éléments à moins de merge_dec
+    # décade (un processus coupé en deux), seuil β du « quasi RC idéal ».
+    model_config = ConfigDict(extra="forbid")
+
+    criterion: str = "bic"
+    merge_dec: float = 0.10
+    near_ideal_beta: float = 0.98
+
+
 #: Moteurs DRT reconnus (drt/engine.py : ENGINES) — dupliqués ici pour que la validation de la
 #: config n'importe pas le moteur ; tests/test_config.py garde l'égalité.
 DRT_ENGINES = ("bayes_drt2", "hybdrt")
@@ -122,7 +143,17 @@ class DRTSettings(BaseModel):
     engine: str = "bayes_drt2"
     hybdrt: HybDRTEngineSettings = Field(default_factory=HybDRTEngineSettings)
     peaks: DRTPeakSettings = Field(default_factory=DRTPeakSettings)
+    pfrt: PFRTSettings = Field(default_factory=PFRTSettings)
+    dual_fit: DualFitSettings = Field(default_factory=DualFitSettings)
     mode: str = "optimize"
+
+    @model_validator(mode="after")
+    def _optional_valid(self):
+        from core.drt_optional import OptionalSettings     # mêmes règles que le calcul (source unique)
+
+        OptionalSettings.from_config({"fit": {"drt": {"pfrt": self.pfrt.model_dump(),
+                                                      "dual_fit": self.dual_fit.model_dump()}}})
+        return self
     nonneg: bool = True
     init_from_ridge: bool = True
     random_seed: int = 1234

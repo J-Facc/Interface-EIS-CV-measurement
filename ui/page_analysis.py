@@ -13,11 +13,15 @@ import pandas as pd
 import streamlit as st
 
 import drt.engine as drt_engine
-from core.analysis import AnalysisRun, DRTRecomputeRun
+from core.analysis import AnalysisRun, DRTExtrasRun, DRTRecomputeRun
+from core.background import default_workers
+from core.drt_optional import (CROSSCHECK, DUAL_FIT, OPTIONAL_LABELS, PFRT, OptionalSettings, estimate_seconds,
+                               measured_seconds)
 from core.config import config_to_dict, load_config
 from core.experiment import format_concentration
 from core.pipeline import InvalidAnalysisInput
-from core.report_tables import (drt_rows, failure_rows, group_rows, kk_rows, peak_reproducibility_rows, peak_rows,
+from core.report_tables import (drt_rows, dual_fit_tables, failure_rows, group_rows, kk_rows, optional_status_rows,
+                                peak_reproducibility_rows, peak_rows,
                                 peak_summary_rows, rct_rows)
 from ui import help_texts as H
 from core.results import WEIGHTING_LABELS
@@ -27,6 +31,7 @@ from core import app_state as S
 from ui.circuit_editor import circuit_editor
 
 RECOMPUTE = "drt_recompute_run"
+EXTRAS = "drt_extras_run"
 
 
 def _config() -> dict:
@@ -96,7 +101,8 @@ def _progress_fragment(state_key: str, what: str) -> None:
             st.session_state[S.RESULTS] = run.results
             st.session_state[S.RESULTS_SOURCE] = "computed"
         st.session_state[state_key] = None
-        st.session_state["_recompute_errors"] = getattr(run, "errors", lambda: {})()
+        errors_key = "_extras_errors" if state_key == EXTRAS else "_recompute_errors"
+        st.session_state[errors_key] = getattr(run, "errors", lambda: {})()
         st.rerun(scope="app")
 
 
@@ -152,7 +158,77 @@ def _render_drt_tab(results, config: dict, theme: str) -> None:
     st.dataframe(pd.DataFrame(drt_rows(results)), hide_index=True, width="stretch")
     if ce is not None:
         _render_peaks(results, config, ce)
+        _render_optional(results, config, ce)
     _render_recompute(results, config)
+
+
+def _render_optional(results, config: dict, ce) -> None:
+    """Calculs optionnels (PFRT, dual fit, recoupement) : choix, durée estimée, lancement, résultats."""
+    eis = results.eis
+    gs = _groups_of(results, ce)
+    with st.expander("🧮 Calculs optionnels : PFRT, dual fit, recoupement bayes_drt2", expanded=False):
+        st.markdown(H.how_to_read_markdown(H.OPTIONAL_HOW_TO_READ))
+        hyb_ok, hyb_why = drt_engine.engine_available(drt_engine.ENGINE_HYBDRT)
+        bay_ok, bay_why = drt_engine.engine_available(drt_engine.ENGINE_BAYES)
+        main_engine = ((config.get("fit") or {}).get("drt") or {}).get("engine") or drt_engine.DEFAULT_ENGINE
+        c1, c2, c3 = st.columns(3)
+        kinds = []
+        if c1.checkbox(OPTIONAL_LABELS[PFRT], key="opt_pfrt", disabled=not hyb_ok,
+                       help=None if hyb_ok else f"Indisponible : {hyb_why}"):
+            kinds.append(PFRT)
+        if c2.checkbox(OPTIONAL_LABELS[DUAL_FIT], key="opt_dual", disabled=not hyb_ok,
+                       help=None if hyb_ok else f"Indisponible : {hyb_why}"):
+            kinds.append(DUAL_FIT)
+        cc_ok = bay_ok and main_engine == drt_engine.ENGINE_HYBDRT
+        if c3.checkbox(OPTIONAL_LABELS[CROSSCHECK], key="opt_cross", disabled=not cc_ok,
+                       help=("Recoupe les pics de la DRT hybrid-drt avec bayes_drt2." if cc_ok else
+                             "Utile seulement avec le moteur hybdrt, et exige CmdStan"
+                             + ("" if bay_ok else f" ({bay_why})") + ".")):
+            kinds.append(CROSSCHECK)
+        scope = st.radio("Spectres", ["moyennes de l'électrode affichée", "moyennes ET réplicats de l'électrode",
+                                      "moyennes de toutes les électrodes"], horizontal=True, key="opt_scope")
+        if scope.startswith("moyennes ET"):
+            keys = [s.key for g in gs for s in eis.group_spectra(g.key)]
+        elif scope.startswith("moyennes de toutes"):
+            keys = [g.mean_key for g in eis.groups.values() if g.mean_key]
+        else:
+            keys = [g.mean_key for g in gs if g.mean_key]
+        keys = [k for k in keys if k in eis.spectra and eis.spectra[k].drt is not None]
+        workers = default_workers(((config.get("analysis") or {}).get("max_workers")))
+        est = estimate_seconds(kinds, len(keys), measured_seconds([s.drt for s in eis.spectra.values()]),
+                               workers=min(workers, max(1, len(keys))))
+        st.caption(f"{len(keys)} spectre(s) — durée estimée ≈ {est:.0f} s "
+                   f"({min(workers, max(1, len(keys)))} processus ; mesurée dans la session dès le premier calcul). "
+                   "Un calcul en échec n'arrête ni les autres calculs du spectre, ni les autres spectres.")
+        busy = any(st.session_state.get(k) is not None for k in (EXTRAS, RECOMPUTE, S.ANALYSIS_RUN))
+        if st.button("Lancer les calculs optionnels", disabled=not kinds or not keys or busy, key="opt_go"):
+            try:
+                st.session_state[EXTRAS] = DRTExtrasRun(results, keys, config, kinds)
+            except InvalidAnalysisInput as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
+        if st.session_state.get(EXTRAS) is not None:
+            _progress_fragment(EXTRAS, "Calculs optionnels")
+        for k, errs in (st.session_state.pop("_extras_errors", None) or {}).items():
+            for kind, msg in errs.items():
+                st.error(f"« {k} » — {OPTIONAL_LABELS.get(kind, kind)} en échec : {msg}")
+        shown = [s.key for g in gs for s in eis.group_spectra(g.key)]
+        status = optional_status_rows(results, shown)
+        if any(r["PFRT"] != "—" or r["Dual fit"] != "—" or r["Recoupement bayes_drt2"] != "—" for r in status):
+            st.markdown("**État par spectre**")
+            st.dataframe(pd.DataFrame(status), hide_index=True, width="stretch")
+            with_dual = [s for s in shown if (eis.spectra[s].drt is not None and DUAL_FIT in eis.spectra[s].drt.extras)]
+            if with_dual:
+                sk = st.selectbox("Dual fit du spectre", with_dual, key="opt_dual_key")
+                cand, procs = dual_fit_tables(results, sk, OptionalSettings.from_config(config))
+                st.markdown("Modèles candidats (facteurs de Bayes normalisés)")
+                st.dataframe(pd.DataFrame(cand), hide_index=True, width="stretch")
+                st.markdown("Processus du meilleur modèle")
+                st.dataframe(pd.DataFrame(procs), hide_index=True, width="stretch")
+                with st.expander("Glossaire du dual fit"):
+                    st.dataframe(pd.DataFrame(H.glossary_rows({**H.DUAL_CANDIDATE_GLOSSARY, **H.DUAL_PROCESS_GLOSSARY})),
+                                 hide_index=True, width="stretch")
 
 
 def _render_peaks(results, config: dict, ce) -> None:
@@ -174,7 +250,8 @@ def _render_peaks(results, config: dict, ce) -> None:
     st.dataframe(pd.DataFrame(peak_summary_rows(results, keys)), hide_index=True, width="stretch")
     with st.expander(H.PEAKS_HOW_TO_READ["title"]):
         st.markdown(H.how_to_read_markdown(H.PEAKS_HOW_TO_READ))
-        st.dataframe(pd.DataFrame(H.glossary_rows({**H.PEAK_GLOSSARY, **H.PEAK_TABLE_SUMMARY_GLOSSARY})),
+        st.dataframe(pd.DataFrame(H.glossary_rows({**H.PEAK_GLOSSARY, **H.OPTIONAL_PEAK_GLOSSARY,
+                                                   **H.PEAK_TABLE_SUMMARY_GLOSSARY})),
                      hide_index=True, width="stretch")
     tol = float(((config.get("fit") or {}).get("drt") or {}).get("peaks", {}).get("match_tol_dec", 0.30))
     rep = peak_reproducibility_rows(results, gk, tol)
@@ -201,7 +278,7 @@ def _render_recompute(results, config: dict) -> None:
         keys = sorted(results.eis.spectra)
         chosen = st.multiselect("Spectres", keys, key="recomp_keys")
         c1, c2 = st.columns(2)
-        busy = st.session_state.get(RECOMPUTE) is not None or st.session_state.get(S.ANALYSIS_RUN) is not None
+        busy = any(st.session_state.get(k) is not None for k in (RECOMPUTE, EXTRAS, S.ANALYSIS_RUN))
         for col, mode, label in ((c1, "sample", "Recalculer en sample"), (c2, "optimize", "Revenir en optimize")):
             if col.button(label, disabled=not chosen or busy, key=f"recomp_{mode}"):
                 st.session_state[RECOMPUTE] = DRTRecomputeRun(results, chosen, config, mode)
@@ -240,7 +317,7 @@ def _render_recompute_hybdrt(results, config: dict, ok: bool, why) -> None:
             st.error(f"Moteur DRT indisponible : {why}.")
             return
         chosen = st.multiselect("Spectres", sorted(results.eis.spectra), key="recomp_keys")
-        busy = st.session_state.get(RECOMPUTE) is not None or st.session_state.get(S.ANALYSIS_RUN) is not None
+        busy = any(st.session_state.get(k) is not None for k in (RECOMPUTE, EXTRAS, S.ANALYSIS_RUN))
         if st.button("Recalculer", disabled=not chosen or busy, key="recomp_hybdrt"):
             st.session_state[RECOMPUTE] = DRTRecomputeRun(results, chosen, config, None)
             st.rerun()

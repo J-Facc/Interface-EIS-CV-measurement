@@ -23,6 +23,7 @@ n'arrête pas les autres.
 from __future__ import annotations
 
 import math
+import time
 from typing import Optional
 
 import numpy as np
@@ -31,7 +32,8 @@ import drt.engine as drt_engine
 from core.background import BackgroundRun
 from core.cv import cv_features
 from core.drt_peak import main_peak
-from core.drt_peaks import PeakSettings, PeakTable, analyze_peaks
+from core.drt_optional import CROSSCHECK, DUAL_FIT, OPTIONAL_KINDS, PFRT, OptionalSettings, annotate_peaks
+from core.drt_peaks import PeakSettings, PeakTable, analyze_peaks, detect_peaks
 from core.experiment import KIND_EIS, Experiment, step_sort_key
 from core.logger import get_logger
 from core.measurement_model import MeasurementModelOptions
@@ -521,5 +523,161 @@ class DRTRecomputeRun:
         return {k: v for k, v in self.outcomes.items() if not isinstance(v, DRTRecord)}
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Calculs OPTIONNELS (PFRT, dual fit, recoupement bayes_drt2) — à la demande
+# ─────────────────────────────────────────────────────────────────────────────
+
+def drt_extras_task(payload: dict) -> dict:
+    """Calculs optionnels d'UN spectre. Chaque calcul en échec est isolé (``errors``), les autres
+    vont à leur terme : ``{"key", "results": {type: dict}, "errors": {type: message}}``."""
+    key = payload["key"]
+    sp = EISSpectrum(label=key, f=np.asarray(payload["f"], float), Zre=np.asarray(payload["Zre"], float),
+                     Zim=np.asarray(payload["Zim"], float), concentration=0.0, step="probe",
+                     n_points=len(payload["f"]))
+    opt: OptionalSettings = payload["optional"]
+    hyb = dict(payload.get("hybdrt") or {})
+    out = {"key": key, "results": {}, "errors": {}}
+    jobs = {
+        PFRT: lambda: drt_engine.run_pfrt(sp, factors=opt.pfrt_factors, **hyb),
+        DUAL_FIT: lambda: drt_engine.run_dual_fit(sp, criterion=opt.dual_criterion, **hyb),
+        CROSSCHECK: lambda: _crosscheck(sp, payload["bayes_kwargs"], payload["peaks"]),
+    }
+    for kind in payload["kinds"]:
+        try:
+            out["results"][kind] = jobs[kind]()
+        except (ValueError, RuntimeError) as exc:       # contrat des moteurs
+            _log_drt_detail(f"{key} [{kind}]", exc)
+            out["errors"][kind] = str(exc)
+    return out
+
+
+def _crosscheck(sp: EISSpectrum, bayes_kwargs: dict, peaks: PeakSettings) -> dict:
+    """DRT bayes_drt2 du spectre et positions de ses pics (maxima, mêmes règles que la table)."""
+    t0 = time.time()
+    fr = drt_engine.fit_drt(sp, **bayes_kwargs)
+    tau = np.asarray(fr.drt_tau, dtype=float)
+    order = np.argsort(tau)
+    idx = detect_peaks(tau[order], np.asarray(fr.drt_gamma, dtype=float)[order], peaks)
+    return {"peak_tau": [float(t) for t in tau[order][idx]], "mode": fr.drt_mode,
+            "tau": [float(t) for t in tau[order]], "gamma": [float(g) for g in np.asarray(fr.drt_gamma)[order]],
+            "duration_s": time.time() - t0}
+
+
+class DRTExtrasRun:
+    """Calculs optionnels sur des spectres choisis, en arrière-plan, échec isolé par spectre ET par calcul.
+
+    À la fin, chaque résultat est rangé dans ``DRTRecord.extras[type]`` du spectre (remplaçant un
+    calcul précédent du même type), la table des pics reçoit ses colonnes optionnelles
+    (``core.drt_optional.annotate_peaks``) et chaque échec devient une ligne ``Failure`` (étape =
+    type de calcul) et ``extras['optional_errors'][type]``.
+
+    Raises:
+        InvalidAnalysisInput: type inconnu, réglage invalide, moteur indisponible (avant tout calcul).
+    """
+
+    def __init__(self, results: AnalysisResults, keys: list, config: dict, kinds: list,
+                 executor_kind: str = "process", max_workers: Optional[int] = None):
+        unknown = [k for k in kinds if k not in OPTIONAL_KINDS]
+        if unknown or not kinds:
+            raise InvalidAnalysisInput(f"Calculs optionnels : type(s) inconnu(s) ou aucun choisi : {unknown}.")
+        try:
+            self.optional = OptionalSettings.from_config(config)
+        except (TypeError, ValueError) as exc:
+            raise InvalidAnalysisInput(f"Réglages des calculs optionnels invalides : {exc}") from exc
+        self.peaks = peak_settings(config)
+        dcfg = ((config.get("fit") or {}).get("drt") or {})
+        hyb = {k: v for k, v in (dcfg.get("hybdrt") or {}).items() if v is not None}
+        bayes_kwargs = None
+        if PFRT in kinds or DUAL_FIT in kinds:
+            ok, why = drt_engine.engine_available(drt_engine.ENGINE_HYBDRT)
+            if not ok:
+                raise InvalidAnalysisInput(f"PFRT / dual fit impossibles : {why}.")
+        if CROSSCHECK in kinds:
+            ok, why = drt_engine.engine_available(drt_engine.ENGINE_BAYES)
+            if not ok:
+                raise InvalidAnalysisInput(f"Recoupement bayes_drt2 impossible : {why}.")
+            cfg_b = {**config, "fit": {**(config.get("fit") or {}),
+                                       "drt": {**dcfg, "engine": drt_engine.ENGINE_BAYES}}}
+            bayes_kwargs = _drt_request(cfg_b, True, None)
+        self.results = results
+        self.kinds = list(kinds)
+        self.outcomes: dict = {}
+        self.skipped = [k for k in keys if results.eis.spectra.get(k) is None or results.eis.spectra[k].drt is None]
+        todo = [k for k in keys if k not in self.skipped]
+        self.bg = BackgroundRun(executor_kind, max_workers)
+        self.bg.total = len(todo)
+        for k in todo:
+            sp = results.eis.spectra[k]
+            self.bg.submit(f"Calculs optionnels {k}", drt_extras_task,
+                           {"key": k, "f": sp.f, "Zre": sp.Zre, "Zim": sp.Zim, "kinds": self.kinds,
+                            "optional": self.optional, "hybdrt": hyb, "bayes_kwargs": bayes_kwargs,
+                            "peaks": self.peaks},
+                           on_result=self._on_result, on_error=lambda msg, k=k: self.outcomes.__setitem__(k, msg))
+        self._merged = False
+
+    def _on_result(self, out: dict) -> None:
+        self.outcomes[out["key"]] = out
+
+    def poll(self) -> bool:
+        done = self.bg.poll()
+        if done and not self._merged and not self.bg.cancelled:
+            for k, out in self.outcomes.items():
+                self._merge(k, out)
+            self._merged = True
+        return done
+
+    def _merge(self, key: str, out) -> None:
+        rec = self.results.eis.spectra[key]
+        extras = rec.drt.extras
+        errs = dict(extras.get("optional_errors") or {})
+        if isinstance(out, str):                       # tâche entière perdue (processus mort…)
+            out = {"results": {}, "errors": {k: out for k in self.kinds}}
+        for kind, res in out["results"].items():
+            extras[kind] = res
+            errs.pop(kind, None)
+        for kind, msg in out["errors"].items():
+            errs[kind] = msg
+        self.results.failures = [f for f in self.results.failures
+                                 if not (f.key == key and f.stage in self.kinds)]
+        self.results.failures += [Failure(key, kind, msg) for kind, msg in errs.items() if kind in self.kinds]
+        if errs:
+            extras["optional_errors"] = errs
+        else:
+            extras.pop("optional_errors", None)
+        table = rec.drt.peaks
+        if table is not None:
+            cc = extras.get(CROSSCHECK)
+            annotate_peaks(table, pfrt=extras.get(PFRT), settings=self.peaks,
+                           crosscheck_peak_tau=None if not cc else cc.get("peak_tau"))
+            extras["peaks"] = table.to_dict()
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        ok = self.bg.wait(timeout)
+        self.poll()
+        return ok
+
+    def cancel(self) -> None:
+        self.bg.cancel()
+
+    @property
+    def progress(self) -> tuple:
+        return self.bg.done, max(self.bg.total, self.bg.done)
+
+    @property
+    def finished(self) -> bool:
+        return self.bg.finished and (self._merged or self.bg.cancelled)
+
+    def errors(self) -> dict:
+        """{spectre: {type: message}} des calculs en échec (et ``DRT absente`` pour les ignorés)."""
+        out = {k: {"—": "DRT absente : calculer la DRT d'abord."} for k in self.skipped}
+        for k, o in self.outcomes.items():
+            if isinstance(o, str):
+                out[k] = {kind: o for kind in self.kinds}
+            elif o["errors"]:
+                out[k] = dict(o["errors"])
+        return out
+
+
 __all__ = ["AnalysisRun", "DRTRecomputeRun", "InvalidAnalysisInput", "eis_group_task", "drt_task",
-           "build_group_payloads", "circuit_from_dict", "drt_settings", "peak_settings", "peak_table_of"]
+           "build_group_payloads", "circuit_from_dict", "drt_settings", "peak_settings", "peak_table_of",
+           "DRTExtrasRun", "drt_extras_task"]

@@ -50,8 +50,10 @@ import contextlib
 import io
 import logging
 import sys
+import time
 import traceback
 import warnings
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from typing import Optional, Tuple
 
@@ -392,3 +394,191 @@ def _run_fit(spectrum, freq: np.ndarray, Z: np.ndarray, settings: HybDRTSettings
                     "peak_detection": "hybdrt_curvature" if peak_tau_candidates is not None else None},
         warnings=dg.messages(alerts) + notes,
     )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Calculs OPTIONNELS : PFRT d'ensemble et dual fit (lancés à la demande)
+# ─────────────────────────────────────────────────────────────────────────────
+#: Facteurs de régularisation de l'ensemble PFRT : force × 1/facteur (défaut amont, scripts).
+DEFAULT_PFRT_FACTORS: Tuple[float, ...] = tuple(float(x) for x in np.logspace(-1, 1, 11))
+#: Loi a priori sur ln(facteur) et facteur effectif : défauts amont de ``DRT.predict_pfrt``
+#: (prior_mu = −4, prior_sigma = 0,5, n_eff_factor = 0,5), recopiés pour publier le poids de
+#: chaque DRT de l'ensemble (même formule que hybrid-drt, comme le script de référence).
+PFRT_PRIOR_MU, PFRT_PRIOR_SIGMA, PFRT_N_EFF = -4.0, 0.5, 0.5
+#: Sous-échantillonnage de la grille τ pour les DRT de l'ensemble (tracé seulement).
+PFRT_ENSEMBLE_STRIDE = 5
+DUAL_CRITERIA = ("bic", "lml", "lml-bic")
+_CANDIDATE_COLUMNS = ("model_id", "num_peaks", "llh", "bic", "lml", "lml-bic")
+
+
+def _floats(a) -> list:
+    return [float(x) for x in np.asarray(a, dtype=float).ravel()]
+
+
+def _prepared(spectrum, settings: HybDRTSettings):
+    """Spectre validé, trié HF→BF (Z physique), grille τ dense de :func:`fit_drt`."""
+    freq, Z = _validate_spectrum(spectrum)
+    ok, why = engine_available()
+    if not ok:
+        raise RuntimeError(f"Moteur DRT indisponible — {why}")
+    order = np.argsort(freq)[::-1]
+    return freq, Z, freq[order], Z[order], tau_grid(freq, settings.n_tau, settings.extend_decades)
+
+
+def _guarded(what: str, spectrum, settings: HybDRTSettings, body):
+    """Exécute ``body(progress)`` ; toute exception → :class:`DRTComputationError` (étape, traceback)."""
+    freq, Z = _validate_spectrum(spectrum)
+    progress = _Progress()
+    try:
+        return body(progress)
+    except (ValueError, RuntimeError) as exc:
+        if isinstance(exc, DRTComputationError) or progress.stage == "validation":
+            raise
+        error = _computation_error(exc, progress, freq, Z, settings)
+    except Exception as exc:  # noqa: BLE001 — contrat : ValueError/RuntimeError seulement
+        error = _computation_error(exc, progress, freq, Z, settings)
+    _LOG.error("%s : %s", what, error.detail)
+    raise error
+
+
+def run_pfrt(spectrum, *, factors=DEFAULT_PFRT_FACTORS, nonneg: bool = DEFAULT_NONNEG,
+             max_iter: int = DEFAULT_MAX_ITER, n_tau: int = DEFAULT_N_TAU,
+             extend_decades: float = DEFAULT_EXTEND_DECADES) -> dict:
+    """PFRT d'ensemble (Huang et al., hybrid-drt ``pfrt_fit_eis``) d'un spectre → dict JSON.
+
+    1) ensemble d'ajustements bayésiens hiérarchiques, force de régularisation × 1/facteur ;
+    2) chaque ajustement pondéré par sa probabilité a posteriori (vraisemblance marginale × loi a
+       priori sur le facteur) ; 3) dans chacun, pics cherchés dans la courbure de γ et probabilisés
+       par l'incertitude de l'ajustement ; 4) PFRT(τ) = moyenne pondérée de ces probabilités.
+
+    Clés : ``tau`` (grille de :func:`fit_drt`), ``curve_abs`` (probabilité 0–1),
+    ``curve_norm`` (ramenée à un maximum de 1 : classement seulement), ``factors``,
+    ``weights_rel`` (poids relatif de chaque DRT de l'ensemble, max = 1), ``ensemble`` (γ de
+    chaque DRT, une ligne par facteur, sur ``tau_ensemble`` = un point sur
+    :data:`PFRT_ENSEMBLE_STRIDE` de ``tau`` : 5 fois moins lourd en archive, assez pour le tracé),
+    ``ensemble_peak_tau`` (pics de chaque DRT de l'ensemble),
+    ``gamma_base`` (DRT de base), ``settings``, ``duration_s``.
+
+    Raises:
+        ValueError: spectre ou réglage invalide ; RuntimeError / DRTComputationError : échec.
+    """
+    settings = HybDRTSettings(nonneg=nonneg, max_iter=max_iter, n_tau=n_tau, extend_decades=extend_decades)
+    factors = np.asarray(factors, dtype=float)
+    if factors.ndim != 1 or factors.size < 2 or np.any(~np.isfinite(factors)) or np.any(factors <= 0):
+        raise ValueError("PFRT : au moins 2 facteurs de régularisation finis et > 0 requis.")
+
+    def body(progress):
+        t0 = time.time()
+        _freq, _Z, f_s, Z_s, tau = _prepared(spectrum, settings)
+        progress.stage = "ajustement hybrid-drt de base (PFRT)"
+        base, _conv, _w, _out = fit_base(f_s, Z_s, settings)
+        progress.stage = "ensemble PFRT (pfrt_fit_eis)"
+        with _captured():
+            pfm = deepcopy(base)
+            pfm.pfrt_fit_eis(f_s, Z_s, factors=factors)
+            curve_norm = np.asarray(pfm.predict_pfrt(tau, normalize=True), dtype=float)
+            curve_abs = np.clip(np.asarray(pfm.predict_pfrt(tau, normalize=False), dtype=float), 0.0, 1.0)
+            gamma_base = np.asarray(base.predict_drt(tau), dtype=float)
+        progress.stage = "DRT et pics de chaque membre de l'ensemble"
+        ensemble, ens_peaks = [], []
+        tau_fp = pfm.get_tau_eval(10)
+        tau_ens = tau[::PFRT_ENSEMBLE_STRIDE]
+        with _captured():
+            for x_raw in pfm.pfrt_result["step_x"]:
+                x = pfm.extract_qphb_parameters(x_raw)["x"]
+                ensemble.append(np.asarray(pfm.predict_drt(tau_ens, x=x), dtype=float))
+                try:
+                    ens_peaks.append(sorted(_floats(np.atleast_1d(pfm.find_peaks(tau=tau_fp, x=x)))))
+                except Exception:  # noqa: BLE001 — un membre sans pics lisibles ne compte pas
+                    ens_peaks.append([])
+        fac = np.asarray(pfm.pfrt_result["factors"], dtype=float)
+        log_prior = -0.5 * (np.log(2 * np.pi) + 2 * np.log(PFRT_PRIOR_SIGMA)
+                            + ((np.log(fac) - PFRT_PRIOR_MU) / PFRT_PRIOR_SIGMA) ** 2)
+        log_post = log_prior + np.asarray(pfm.pfrt_result["step_llh"], dtype=float)
+        w_rel = np.exp(PFRT_N_EFF * (log_post - np.max(log_post)))
+        return {"tau": _floats(tau), "curve_abs": _floats(curve_abs), "curve_norm": _floats(curve_norm),
+                "factors": _floats(fac), "weights_rel": _floats(w_rel),
+                "tau_ensemble": _floats(tau_ens), "ensemble": [_floats(g) for g in ensemble],
+                "ensemble_peak_tau": ens_peaks,
+                "gamma_base": _floats(gamma_base), "settings": {**asdict(settings), "factors": _floats(factors)},
+                "hybdrt_commit": HYBDRT_COMMIT, "duration_s": time.time() - t0}
+
+    return _guarded("PFRT", spectrum, settings, body)
+
+
+def run_dual_fit(spectrum, *, criterion: str = "bic", nonneg: bool = DEFAULT_NONNEG,
+                 max_iter: int = DEFAULT_MAX_ITER, n_tau: int = DEFAULT_N_TAU,
+                 extend_decades: float = DEFAULT_EXTEND_DECADES) -> dict:
+    """Dual fit régression-classification (hybrid-drt ``dual_fit_eis``) d'un spectre → dict JSON.
+
+    Construit des modèles DISCRETS à Q = 1, 2, 3… éléments de Havriliak-Negami
+    Z = R / (1 + (jωτ0)^β)^α à partir de nombreux ajustements DRT, et les classe par facteurs de
+    Bayes normalisés (meilleur = 1) selon ``criterion`` (BIC, LML ou LML-BIC).
+
+    Clés : ``candidates`` (une ligne par Q : llh, bic, lml, lml-bic, ``B_<critère>`` pour les trois
+    critères, ``is_best``), ``criterion``, ``best_id``, ``best_q``, ``processes`` (BRUTS, un par
+    élément, triés par τ0 : τ0, τ_pic, R, α, β, dans la fenêtre mesurée ?), ``element_gamma``
+    ({élément: γ sur ``tau``}), ``total_gamma``, ``params`` (paramètres du meilleur modèle),
+    ``tau``, ``settings``, ``duration_s``. Fusion des doublons et tableau des processus :
+    ``core/drt_optional.py``.
+    """
+    settings = HybDRTSettings(nonneg=nonneg, max_iter=max_iter, n_tau=n_tau, extend_decades=extend_decades)
+    if criterion not in DUAL_CRITERIA:
+        raise ValueError(f"Dual fit : critère inconnu {criterion!r} (attendu {DUAL_CRITERIA}).")
+
+    def body(progress):
+        t0 = time.time()
+        freq, _Z, f_s, Z_s, tau = _prepared(spectrum, settings)
+        progress.stage = "ajustement hybrid-drt de base (dual fit)"
+        base, _conv, _w, _out = fit_base(f_s, Z_s, settings)
+        progress.stage = "dual fit (dual_fit_eis)"
+        with _captured():
+            dual = deepcopy(base)
+            dual.dual_fit_eis(f_s, Z_s, discrete_kw=dict(prior=True, prior_strength=None))
+            cdf = dual.discrete_candidate_df.copy().reset_index(drop=True)
+            bfs = {}
+            for crit in DUAL_CRITERIA:
+                try:
+                    bfs[crit] = _floats(dual.evaluate_norm_bayes_factors("discrete", criterion=crit))
+                except Exception:  # noqa: BLE001 — critère indisponible : NaN, jamais inventé
+                    bfs[crit] = [float("nan")] * len(cdf)
+            best_id = dual.get_best_candidate_id("discrete", criterion=criterion)
+            model = dual.get_candidate(best_id, "discrete")["model"]
+        progress.stage = "décomposition du meilleur modèle"
+        candidates = []
+        for i in range(len(cdf)):
+            row = {c: float(cdf[c].iloc[i]) for c in _CANDIDATE_COLUMNS if c in cdf.columns}
+            for crit in DUAL_CRITERIA:
+                row[f"B_{crit}"] = bfs[crit][i] if i < len(bfs[crit]) else float("nan")
+            row["is_best"] = bool(float(cdf["model_id"].iloc[i]) == float(best_id))
+            candidates.append(row)
+        best_q = int(round(next(r["num_peaks"] for r in candidates if r["is_best"])))
+        params = {k: float(np.real(v)) for k, v in dict(model.parameter_dict).items()}
+        tmin, tmax = measured_tau_window(freq)
+        element_gamma, processes = {}, []
+        with _captured():
+            for nm in getattr(model, "element_names", []):
+                try:
+                    g = np.asarray(model.predict_element_drt(tau, nm), dtype=float)
+                except Exception:  # noqa: BLE001 — R0, L0 : pas de distribution
+                    continue
+                if g.shape != tau.shape or not np.all(np.isfinite(g)) or not np.any(g != 0):
+                    continue
+                element_gamma[nm] = _floats(g)
+                tau0 = float(np.exp(params.get(f"lntau_{nm}", float("nan"))))
+                processes.append({"element": nm, "tau0_s": tau0, "tau_peak_s": float(tau[int(np.argmax(g))]),
+                                  "R_Ohm": params.get(f"R_{nm}", float("nan")),
+                                  "alpha_asymmetry": params.get(f"alpha_{nm}", float("nan")),
+                                  "beta_broadening": params.get(f"beta_{nm}", float("nan")),
+                                  "inside_measured_range": bool(tmin <= tau0 <= tmax)})
+            try:
+                total = _floats(model.predict_drt(tau))
+            except Exception:  # noqa: BLE001
+                total = _floats(np.sum([element_gamma[k] for k in element_gamma], axis=0)) if element_gamma else None
+        processes.sort(key=lambda d: d["tau0_s"])
+        return {"candidates": candidates, "criterion": criterion, "best_id": float(best_id), "best_q": best_q,
+                "processes": processes, "element_gamma": element_gamma, "total_gamma": total, "params": params,
+                "tau": _floats(tau), "settings": asdict(settings), "hybdrt_commit": HYBDRT_COMMIT,
+                "duration_s": time.time() - t0}
+
+    return _guarded("dual fit", spectrum, settings, body)

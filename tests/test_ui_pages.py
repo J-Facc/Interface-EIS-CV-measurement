@@ -236,6 +236,39 @@ def test_archive_reload_shows_results_without_recomputing(monkeypatch):
     assert [t.label for t in at.tabs][:5] == ["DRT", "Rct (fit Randles)", "Étalonnage EIS", "CV", "Étalonnage CV"]
 
 
+def test_optional_drt_computations_run_from_the_drt_tab(monkeypatch):
+    """Onglet DRT → calculs optionnels (dual fit, moteur factice) → résultats rangés, état affiché."""
+    import drt.engine as eng
+    from core import app_state as S
+    from tests.test_drt_optional import _fake_dual
+    from tests.v3_data import build_session
+
+    monkeypatch.setenv("EIS_EXECUTOR", "sync")
+    monkeypatch.setattr(eng, "run_dual_fit", _fake_dual)
+    monkeypatch.setattr(eng, "engine_available", lambda engine=None: (True, None))
+    exp, ms, res = build_session()
+    at = _app("import streamlit as st\nfrom core import app_state as S\nfrom ui import page_analysis\nS.init_state(st.session_state)\n"
+              "page_analysis.render()\n")
+    state = {}
+    S.init_state(state)
+    S.load_archive_state(state, exp, ms, res)
+    for k, v in state.items():
+        at.session_state[k] = v
+    at.run()
+    assert not at.exception
+    at.checkbox(key="opt_dual").check().run()
+    assert any("durée estimée" in c.value for c in at.caption)
+    at.button(key="opt_go").click().run()
+    for _ in range(5):
+        if at.session_state["drt_extras_run"] is None:
+            break
+        at.run()
+    assert not at.exception and not at.error
+    res2 = at.session_state["results"]
+    done = [k for k, sp in res2.eis.spectra.items() if sp.drt is not None and "dual_fit" in sp.drt.extras]
+    assert done and all(k.endswith("_mean") for k in done)          # défaut : moyennes seulement
+
+
 def test_import_page_with_one_folder_per_channel():
     """Dossier d'un canal (arborescence du poste de mesure) → tableau rempli → nettoyage."""
     from tests.test_folder_import import _tree
