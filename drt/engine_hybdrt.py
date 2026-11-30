@@ -176,6 +176,22 @@ def fit_base(freq: np.ndarray, Z: np.ndarray, settings: HybDRTSettings):
     return model, converged, _warning_texts(caught), lines
 
 
+def find_peak_candidates(model) -> Tuple[Optional[list], Optional[str]]:
+    """Positions τ (s, croissantes) des pics trouvés par hybrid-drt dans la COURBURE de γ.
+
+    ``DRT.find_peaks`` sur la grille ``get_tau_eval(10)`` (10 points par décade, défaut amont) :
+    un épaulement sans maximum propre y est un pic distinct, contrairement à une recherche de
+    maxima. Échec → ``(None, note)`` : la détection par maxima (``core/drt_peaks.py``) prend
+    le relais, le calcul de la DRT n'échoue pas pour autant.
+    """
+    try:
+        with _captured():
+            pk = model.find_peaks(tau=model.get_tau_eval(10))
+        return sorted(float(t) for t in np.atleast_1d(np.asarray(pk, dtype=float)) if np.isfinite(t) and t > 0), None
+    except Exception as exc:  # noqa: BLE001 — post-traitement facultatif
+        return None, f"find_peaks (hybrid-drt) en échec : {type(exc).__name__}: {exc}"
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Échec de calcul
 # ─────────────────────────────────────────────────────────────────────────────
@@ -272,6 +288,11 @@ def _run_fit(spectrum, freq: np.ndarray, Z: np.ndarray, settings: HybDRTSettings
         raise ValueError("γ(τ) non finie ou de forme inattendue en sortie de hybrid-drt.")
     recon = dg.reconstruction_error_relative(Z, Zfit)
 
+    progress.stage = "candidats de pics (courbure de γ)"
+    peak_tau_candidates, peak_note = find_peak_candidates(model)
+    if peak_note:
+        library_warnings = library_warnings + [peak_note]
+
     progress.stage = "bande de crédibilité"
     gamma_lo = gamma_hi = None
     ci_clipped = False
@@ -366,6 +387,8 @@ def _run_fit(spectrum, freq: np.ndarray, Z: np.ndarray, settings: HybDRTSettings
         reconstruction_error=recon["rms"],
         reconstruction_error_relative=recon["max"],
         drt_diagnostics=diagnostics,
-        drt_extras={"engine": ENGINE_NAME, "hybdrt_commit": HYBDRT_COMMIT, "settings": asdict(settings)},
+        drt_extras={"engine": ENGINE_NAME, "hybdrt_commit": HYBDRT_COMMIT, "settings": asdict(settings),
+                    "peak_tau_candidates": peak_tau_candidates,
+                    "peak_detection": "hybdrt_curvature" if peak_tau_candidates is not None else None},
         warnings=dg.messages(alerts) + notes,
     )

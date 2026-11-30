@@ -5,7 +5,7 @@ from typing import Optional, Union
 
 import yaml
 from pathlib import Path
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class CircuitParameterSettings(BaseModel):
@@ -61,6 +61,40 @@ class HybDRTEngineSettings(BaseModel):
     extend_decades: float = 1.0  # grille τ prolongée de N décades au-delà de la fenêtre mesurée
 
 
+class PeakLabelSettings(BaseModel):
+    # Étiquette physique d'un pic de γ(τ), attribuée par PLAGE de τ (s), pas par rang.
+    model_config = ConfigDict(extra="forbid")
+
+    tau_min: float
+    tau_max: float
+    name: str
+
+
+class DRTPeakSettings(BaseModel):
+    # Analyse de TOUS les pics de γ(τ) (core/drt_peaks.py), post-traitement indépendant du
+    # moteur ; défauts = core.drt_peaks.PeakSettings (tests/test_config.py garde l'égalité).
+    # Unités physiques : décades de τ, fractions de max γ. Clé inconnue refusée.
+    model_config = ConfigDict(extra="forbid")
+
+    method: str = "auto"             # auto : courbure (hybrid-drt) sinon maxima ; maxima : toujours
+    prominence: float = 0.03         # détection par maxima : proéminence ≥ 3 % de max γ
+    distance_dec: float = 0.25       # détection par maxima : pics distants d'au moins 0,25 décade
+    edge_frac: float = 0.01          # borne extérieure : γ < 1 % de la hauteur du pic
+    snap_dec: float = 0.15           # pic de courbure aimanté sur un maximum à ±0,15 décade
+    stability_tol_dec: float = 0.15  # pic « retrouvé » dans une autre DRT de la même mesure
+    match_tol_dec: float = 0.30      # appariement des pics réplicats ↔ moyenne
+    pfrt_window_dec: float = 0.15    # probabilité PFRT d'un pic : max à ±0,15 décade
+    labels: list[PeakLabelSettings] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _valid(self):
+        from core.drt_peaks import PeakSettings     # mêmes règles que le calcul (source unique)
+
+        PeakSettings(**{k: v for k, v in self.model_dump().items() if k != "labels"},
+                     labels=tuple((lb.tau_min, lb.tau_max, lb.name) for lb in self.labels))
+        return self
+
+
 #: Moteurs DRT reconnus (drt/engine.py : ENGINES) — dupliqués ici pour que la validation de la
 #: config n'importe pas le moteur ; tests/test_config.py garde l'égalité.
 DRT_ENGINES = ("bayes_drt2", "hybdrt")
@@ -87,6 +121,7 @@ class DRTSettings(BaseModel):
     enabled: bool = True
     engine: str = "bayes_drt2"
     hybdrt: HybDRTEngineSettings = Field(default_factory=HybDRTEngineSettings)
+    peaks: DRTPeakSettings = Field(default_factory=DRTPeakSettings)
     mode: str = "optimize"
     nonneg: bool = True
     init_from_ridge: bool = True

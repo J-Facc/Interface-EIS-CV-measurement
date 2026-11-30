@@ -31,6 +31,7 @@ import drt.engine as drt_engine
 from core.background import BackgroundRun
 from core.cv import cv_features
 from core.drt_peak import main_peak
+from core.drt_peaks import PeakSettings, PeakTable, analyze_peaks
 from core.experiment import KIND_EIS, Experiment, step_sort_key
 from core.logger import get_logger
 from core.measurement_model import MeasurementModelOptions
@@ -245,7 +246,23 @@ def drt_task(payload: dict) -> dict:
         _log_drt_detail(payload["key"], exc)
         return {"key": payload["key"], "error": str(exc)}
     peak = main_peak(fr.drt_tau, fr.drt_gamma, payload["tau_window"])
-    return {"key": payload["key"], "record": DRTRecord.from_fit_result(fr, peak)}
+    record = DRTRecord.from_fit_result(fr, peak)
+    record.extras["peaks"] = peak_table_of(fr, sp.f, sp.Zre, sp.Zim,
+                                           payload.get("peaks") or PeakSettings()).to_dict()
+    return {"key": payload["key"], "record": record}
+
+
+def peak_table_of(fr, f, zre, zim, settings: PeakSettings) -> PeakTable:
+    """Table des pics d'une DRT (``core/drt_peaks.py``) et fit RC sur le spectre mesuré.
+
+    Positions des pics : celles du moteur dans la courbure de γ (hybrid-drt :
+    ``drt_extras['peak_tau_candidates']``), sinon maxima de γ.
+    """
+    extras = getattr(fr, "drt_extras", None) or {}
+    Z = np.asarray(zre, dtype=float) - 1j * np.asarray(zim, dtype=float)
+    return analyze_peaks(fr.drt_tau, fr.drt_gamma, freq=np.asarray(f, dtype=float), Z=Z,
+                         peak_tau=extras.get("peak_tau_candidates"), gamma_lo=fr.drt_gamma_lo,
+                         gamma_hi=fr.drt_gamma_hi, settings=settings)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -275,6 +292,18 @@ def build_group_payloads(experiment: Experiment, measurements: list, config: dic
                          "concentration": conc} for m in ms],
         })
     return out
+
+
+def peak_settings(config: dict) -> PeakSettings:
+    """Réglages de l'analyse des pics (``fit.drt.peaks``), validés AVANT tout calcul.
+
+    Raises:
+        InvalidAnalysisInput: réglage invalide.
+    """
+    try:
+        return PeakSettings.from_config(config)
+    except (TypeError, ValueError) as exc:
+        raise InvalidAnalysisInput(f"Réglages de l'analyse des pics invalides : {exc}") from exc
 
 
 def drt_settings(config: dict, mode: Optional[str] = None, enabled: Optional[bool] = None) -> tuple:
@@ -311,6 +340,7 @@ class AnalysisRun:
         self.experiment = experiment
         self.measurements = measurements
         self.drt_kwargs, self.tau_window = drt_settings(config, drt_mode, run_drt)
+        self.peak_settings = peak_settings(config)
         self._results = AnalysisResults(eis=EISResults(circuit=self.circuit), config=config)
         if self.drt_kwargs is not None:
             ok, why = drt_engine.engine_available(self.drt_kwargs["engine"])
@@ -344,7 +374,7 @@ class AnalysisRun:
     def _submit_drt(self, key, f, zre, zim) -> None:
         self.bg.submit(f"DRT {key}", drt_task,
                        {"key": key, "f": f, "Zre": zre, "Zim": zim, "drt_kwargs": self.drt_kwargs,
-                        "tau_window": self.tau_window},
+                        "tau_window": self.tau_window, "peaks": self.peak_settings},
                        on_result=self._on_drt, on_error=lambda msg, k=key: self._drt.__setitem__(k, msg))
 
     def _on_group(self, out: dict) -> None:
@@ -436,6 +466,7 @@ class DRTRecomputeRun:
         self.results = results
         self.mode = mode
         self.drt_kwargs, self.tau_window = drt_settings(config, mode, True)
+        self.peak_settings = peak_settings(config)
         self.outcomes: dict = {}
         if mode == "sample" and not max_workers:
             import os
@@ -445,7 +476,8 @@ class DRTRecomputeRun:
         for k in keys:
             sp = results.eis.spectra[k]
             self.bg.submit(f"DRT {k}", drt_task, {"key": k, "f": sp.f, "Zre": sp.Zre, "Zim": sp.Zim,
-                                                  "drt_kwargs": self.drt_kwargs, "tau_window": self.tau_window},
+                                                  "drt_kwargs": self.drt_kwargs, "tau_window": self.tau_window,
+                                                  "peaks": self.peak_settings},
                            on_result=self._on_result, on_error=lambda msg, k=k: self.outcomes.__setitem__(k, msg))
         self._merged = False
 
@@ -487,4 +519,4 @@ class DRTRecomputeRun:
 
 
 __all__ = ["AnalysisRun", "DRTRecomputeRun", "InvalidAnalysisInput", "eis_group_task", "drt_task",
-           "build_group_payloads", "circuit_from_dict", "drt_settings"]
+           "build_group_payloads", "circuit_from_dict", "drt_settings", "peak_settings", "peak_table_of"]

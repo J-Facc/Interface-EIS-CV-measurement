@@ -132,3 +132,19 @@ def test_hybdrt_request_carries_only_hybdrt_settings():
     assert kw == {"engine": "hybdrt", "nonneg": True, "max_iter": 300, "n_tau": 2000, "extend_decades": 1.0}
     assert drt_mode_of(kw) == "qphb"
     assert drt_mode_of(_drt_request(config_to_dict(AppSettings()), None, "sample")) == "sample"
+
+
+def test_peak_settings_defaults_match_the_computation_and_are_validated():
+    from core.drt_peaks import PeakSettings
+
+    expected = {k: v for k, v in PeakSettings().to_dict().items()}
+    for drt in (config_to_dict(load_config())["fit"]["drt"], config_to_dict(AppSettings())["fit"]["drt"]):
+        assert drt["peaks"] == expected
+    with pytest.raises(ValidationError, match="edge_frac"):
+        AppSettings.model_validate({"fit": {"drt": {"peaks": {"edge_frac": 2.0}}}})
+    with pytest.raises(ValidationError, match="prominance"):
+        AppSettings.model_validate({"fit": {"drt": {"peaks": {"prominance": 0.05}}}})   # faute de frappe
+    cfg = AppSettings.model_validate({"fit": {"drt": {"peaks": {"labels": [
+        {"tau_min": 1e-5, "tau_max": 1e-3, "name": "Transfert de charge"}]}}}})
+    assert PeakSettings.from_config(config_to_dict(cfg)).labels == ((1e-5, 1e-3, "Transfert de charge"),)
+
