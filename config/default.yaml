@@ -71,6 +71,16 @@ fit:
       #   - {tau_min: 1.0e-5, tau_max: 1.0e-3, name: "Transfert de charge"}
       #   - {tau_min: 1.0e-2, tau_max: 1.0e+1, name: "Diffusion"}
       labels: []
+    # Calculs OPTIONNELS (hybrid-drt), lancés à la demande depuis l'onglet DRT, quel que soit
+    # le moteur principal (core/drt_optional.py).
+    pfrt:                       # PFRT d'ensemble : facteurs = logspace(log10_min, log10_max, n)
+      log10_min: -1.0
+      log10_max: 1.0
+      n_factors: 11
+    dual_fit:
+      criterion: bic            # bic (conservateur) | lml | lml-bic
+      merge_dec: 0.10           # éléments à moins de 0,10 décade fusionnés (un processus coupé)
+      near_ideal_beta: 0.98     # β ≥ 0,98 : processus « quasi RC idéal »
     # --- bayes_drt2 seulement (ignorés par hybdrt) ---
     mode: optimize
     # Réglages d'inversion de drt/engine_bayes.py : valeurs = défauts du moteur

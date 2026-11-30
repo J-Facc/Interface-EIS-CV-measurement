@@ -109,3 +109,16 @@ def fit_drt(spectrum, *, engine: Optional[str] = None, **kwargs) -> FitResult:
     model_name = kwargs.pop("model_name", MODEL_NAME)
     settings = settings_for(name, **kwargs)
     return _MODULES[name].fit_drt(spectrum, model_name=model_name, **asdict(settings))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Calculs optionnels (hybrid-drt), indépendants du moteur DRT principal
+# ─────────────────────────────────────────────────────────────────────────────
+def run_pfrt(spectrum, **kwargs) -> dict:
+    """PFRT d'ensemble (hybrid-drt) — voir ``drt.engine_hybdrt.run_pfrt``."""
+    return engine_hybdrt.run_pfrt(spectrum, **kwargs)
+
+
+def run_dual_fit(spectrum, **kwargs) -> dict:
+    """Dual fit (hybrid-drt) — voir ``drt.engine_hybdrt.run_dual_fit``."""
+    return engine_hybdrt.run_dual_fit(spectrum, **kwargs)

@@ -380,7 +380,9 @@ rétrogradation par pip).
   `DeprecationWarning`/`FutureWarning` émis pendant `fit_eis`, `pfrt_fit_eis` et `dual_fit_eis`.
 * Durées (spectres synthétiques de 40 à 61 points) : `fit_eis` 0,25 à 0,4 s ; `predict_drt_ci`
   0,03 s ; `pfrt_fit_eis` (11 facteurs) 0,3 s ; `dual_fit_eis` 0,4 s. Calcul dans des processus
-  `spawn` (cas Windows) : OK.
+  `spawn` (cas Windows) : OK. Calculs optionnels COMPLETS de l'application (Randles, 40 points) :
+  `run_pfrt` 2,9 s (ajustement de base + ensemble + DRT et pics des 11 membres) ; `run_dual_fit`
+  0,9 s — valeurs reprises par `core.drt_optional.DEFAULT_SECONDS` pour l'estimation affichée.
 * Exactitude : Rs + (R ∥ C), R = 1000 Ω, bruit 0,2 % → R_pol = 1004 Ω (+0,4 %) ; Randles de
   `tests/synthetic_data.py` (R_pol attendu ≈ 1,3·Rct + 20 Ω) → −0,1 à +0,7 % sur 6 spectres ;
   dual fit, Randles Rct = 3000 Ω → Q = 2, R = 3037 Ω et 873 Ω (vrais : 3000 et 900).
