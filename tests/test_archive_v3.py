@@ -56,9 +56,12 @@ def test_roundtrip_is_exact_and_calls_no_fit(session, monkeypatch):
     import core.analysis
     import core.pipeline
     import drt.engine
+    import drt.engine_bayes
+    import drt.engine_hybdrt
     import fits.orazem_fit
     for mod, name in ((fits.orazem_fit, "fit_spectrum"), (fits.orazem_fit, "fit_replicate_group"),
-                      (drt.engine, "fit_drt"), (core.pipeline, "_analyze_group"),
+                      (drt.engine, "fit_drt"), (drt.engine_bayes, "fit_drt"), (drt.engine_hybdrt, "fit_drt"),
+                      (drt.engine_hybdrt, "fit_base"), (core.pipeline, "_analyze_group"),
                       (core.analysis, "eis_group_task"), (core.analysis, "drt_task"),
                       (core.pipeline, "analyze_replicates")):
         monkeypatch.setattr(mod, name, forbidden)

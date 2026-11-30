@@ -36,13 +36,24 @@ fit:
       Cb:       {initial: 3.0e-9, lower: 0.0,    upper: 1.0e-3}
   drt:
     # DRT (drt/engine.py) lancée par le pipeline sur CHAQUE réplicat brut ET sur la
-    # moyenne de chaque groupe. mode 'optimize' (MAP, ~1 s/spectre, sans diagnostic
-    # de convergence) ou 'sample' (HMC, 2 à 5 min/spectre, R-hat/ESS/divergences et
-    # intervalles de crédibilité — drt/VALIDATION_REGLAGES.md). Un spectre peut être
-    # recalculé en 'sample' à la demande depuis l'onglet DRT (core.pipeline.recompute_drt).
+    # moyenne de chaque groupe. Deux moteurs :
+    #   bayes_drt2 (défaut) : mode 'optimize' (MAP, ~1 s/spectre, sans diagnostic de
+    #     convergence) ou 'sample' (HMC, 2 à 5 min/spectre, R-hat/ESS/divergences et
+    #     intervalles de crédibilité — drt/VALIDATION_REGLAGES.md). Un spectre peut être
+    #     recalculé en 'sample' à la demande depuis l'onglet DRT. Exige CmdStan.
+    #   hybdrt : hybrid-drt (Huang et al.), bayésien hiérarchique résolu par QPHB, ~0,3 s
+    #     par spectre, bande de crédibilité 95 %, sans CmdStan (réglages : bloc hybdrt).
+    #     Ne devient le défaut qu'après drt/VALIDATION_HYBDRT.md.
     enabled: true
+    engine: bayes_drt2
+    hybdrt:
+      nonneg: true          # DRT >= 0
+      max_iter: 200         # itérations QPHB (défaut amont 50 : non convergé sur Randles)
+      n_tau: 2000           # points de la grille τ d'évaluation
+      extend_decades: 1.0   # grille τ = fenêtre mesurée ± 1 décade
+    # --- bayes_drt2 seulement (ignorés par hybdrt) ---
     mode: optimize
-    # Réglages d'inversion de drt/engine.py : valeurs = défauts du moteur
+    # Réglages d'inversion de drt/engine_bayes.py : valeurs = défauts du moteur
     # (drt/VALIDATION_REGLAGES.md), à ne changer qu'en connaissance de cause. Toute clé
     # inconnue sous fit.drt est refusée au chargement.
     nonneg: true          # DRT >= 0 (modèle Stan Series_pos)

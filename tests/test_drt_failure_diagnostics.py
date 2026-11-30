@@ -22,7 +22,7 @@ import pytest
 
 from core import pipeline
 from core.models import GroupAnalysis
-from drt import engine
+from drt import engine_bayes as engine  # internes de bayes_drt2 (la façade drt.engine délègue)
 from tests.synthetic_data import make_spectrum
 
 

@@ -28,7 +28,7 @@ _REMOVED = ("fits.randles_full", "fits.drt_fit", "fits.registry", "fits.base", "
 def _py_files(*dirs):
     for d in dirs:
         for p in sorted((REPO / d).rglob("*.py")):
-            if "bayes_drt2" not in p.parts:          # code tiers (drt/PROVENANCE.md)
+            if not {"bayes_drt2", "third_party"} & set(p.parts):   # code tiers (drt/PROVENANCE.md)
                 yield p
 
 
@@ -93,3 +93,32 @@ def test_fit_result_has_a_single_definition_re_exported_by_core():
     from fits.result import FitResult as from_fits
 
     assert from_core is from_fits
+
+
+def test_third_party_code_is_importable_only_under_its_upstream_names():
+    """``drt/third_party`` n'est PAS un paquet (pas de ``__init__.py``) : ``hybdrt`` et ``mitlef``
+    n'existent que sous leur nom amont, ajouté au ``sys.path`` par ``drt/__init__.py`` — jamais
+    sous ``drt.third_party.*`` (le même fichier chargé deux fois)."""
+    import sys
+
+    import drt
+
+    assert not (REPO / "drt" / "third_party" / "__init__.py").exists()
+    assert drt.THIRD_PARTY_DIR == str(REPO / "drt" / "third_party") and drt.THIRD_PARTY_DIR in sys.path
+    for pkg in ("hybdrt", "mitlef"):
+        assert (REPO / "drt" / "third_party" / pkg / "__init__.py").is_file(), pkg
+        assert (REPO / "drt" / "third_party" / pkg / "LICENSE").is_file(), pkg
+    offenders = [(str(p.relative_to(REPO)), m) for p in _py_files("core", "drt", "ui", "exports", "plotting", "tests")
+                 for m, _l, _t in _imports(p) if m.startswith("drt.third_party")]
+    assert offenders == []
+
+
+def test_hybdrt_never_reaches_cmdstan():
+    """Le moteur hybdrt n'a besoin d'aucune toolchain : le seul module de hybrid-drt qui
+    appelait CmdStan (``mapping/stan_utils.py``, jamais importé) n'est pas copié."""
+    hyb = REPO / "drt" / "third_party" / "hybdrt"
+    assert not (hyb / "mapping" / "stan_utils.py").exists()
+    assert not (hyb / "mapping" / "stan_models").exists()
+    callers = [str(p.relative_to(REPO)) for p in hyb.rglob("*.py")
+               if any(_root(m) == "cmdstanpy" for m, _l, _t in _imports(p))]
+    assert callers == []

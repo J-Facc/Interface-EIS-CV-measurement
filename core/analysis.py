@@ -44,6 +44,7 @@ from core.pipeline import (
     _log_drt_detail,
     build_circuit_fit,
     circuit_fit_from_config,
+    drt_mode_of,
 )
 from core.results import (
     GROUP_FAILED,
@@ -312,13 +313,14 @@ class AnalysisRun:
         self.drt_kwargs, self.tau_window = drt_settings(config, drt_mode, run_drt)
         self._results = AnalysisResults(eis=EISResults(circuit=self.circuit), config=config)
         if self.drt_kwargs is not None:
-            ok, why = drt_engine.engine_available()
+            ok, why = drt_engine.engine_available(self.drt_kwargs["engine"])
             if ok:
-                self._results.eis.drt_mode = self.drt_kwargs["mode"]
+                self._results.eis.drt_mode = drt_mode_of(self.drt_kwargs)
             else:
                 self._results.eis.drt_messages.append(
                     f"DRT non calculée : moteur indisponible — {why}. Relancez launch.bat "
-                    "(ou python setup_drt_bayesien.py --ensure).")
+                    "(ou pip install -r requirements-drt.txt ; pour bayes_drt2 : "
+                    "python setup_drt_bayesien.py --ensure).")
                 self.drt_kwargs = None
         self._drt: dict = {}
         mw = max_workers or ((config.get("analysis") or {}).get("max_workers"))

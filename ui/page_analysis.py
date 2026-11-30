@@ -43,12 +43,19 @@ def _settings(config: dict) -> dict:
             st.warning(f"Moteur DRT indisponible : {st.session_state.get('drt_ready_msg')} — relancez launch.bat "
                        "(ou python setup_drt_bayesien.py --ensure). L'analyse se fera sans DRT.")
         dcfg = config["fit"]["drt"]
+        engine = dcfg.get("engine") or drt_engine.DEFAULT_ENGINE
         c1, c2, c3 = st.columns(3)
         run_drt = c1.checkbox("Calculer la DRT", value=bool(dcfg.get("enabled", True)), key="an_drt_on")
-        mode = c2.radio("Mode", ["optimize", "sample"], index=0 if dcfg.get("mode") == "optimize" else 1,
-                        key="an_drt_mode", disabled=not run_drt, horizontal=True,
-                        help="optimize : MAP, ~1 s/spectre. sample : HMC, 2 à 5 min/spectre, avec "
-                             "diagnostics de convergence et intervalles de crédibilité.")
+        if engine == drt_engine.ENGINE_HYBDRT:
+            mode = None
+            c2.caption(f"Moteur : **{drt_engine.ENGINE_LABELS[engine]}** — ~0,3 s/spectre, bande de "
+                       "crédibilité 95 % (config/default.yaml, fit.drt.engine).")
+        else:
+            mode = c2.radio("Mode", ["optimize", "sample"], index=0 if dcfg.get("mode") == "optimize" else 1,
+                            key="an_drt_mode", disabled=not run_drt, horizontal=True,
+                            help=f"Moteur {drt_engine.ENGINE_LABELS[engine]}. optimize : MAP, ~1 s/spectre. "
+                                 "sample : HMC, 2 à 5 min/spectre, avec diagnostics de convergence et "
+                                 "intervalles de crédibilité.")
         c3.caption(f"Fenêtre du pic principal : τ ∈ {dcfg['tau_window']} s (config/default.yaml, "
                    "fit.drt.tau_window)")
         workers = st.number_input("Processus de calcul (0 = automatique : cœurs − 1)", min_value=0, max_value=64,
@@ -145,7 +152,11 @@ def _render_drt_tab(results, config: dict, theme: str) -> None:
 
 
 def _render_recompute(results, config: dict) -> None:
-    ok, why = drt_engine.engine_available()
+    engine = (config.get("fit") or {}).get("drt", {}).get("engine") or drt_engine.DEFAULT_ENGINE
+    ok, why = drt_engine.engine_available(engine)
+    if engine == drt_engine.ENGINE_HYBDRT:
+        _render_recompute_hybdrt(results, config, ok, why)
+        return
     with st.expander("🔁 Recalculer des DRT (sample = HMC, 2 à 5 min par spectre)"):
         if not ok:
             st.error(f"Moteur DRT indisponible : {why}.")
@@ -158,6 +169,23 @@ def _render_recompute(results, config: dict) -> None:
             if col.button(label, disabled=not chosen or busy, key=f"recomp_{mode}"):
                 st.session_state[RECOMPUTE] = DRTRecomputeRun(results, chosen, config, mode)
                 st.rerun()
+        if st.session_state.get(RECOMPUTE) is not None:
+            _progress_fragment(RECOMPUTE, "Recalcul DRT")
+        for k, msg in (st.session_state.pop("_recompute_errors", None) or {}).items():
+            st.error(f"DRT de « {k} » non recalculée : {msg}")
+
+
+def _render_recompute_hybdrt(results, config: dict, ok: bool, why) -> None:
+    """Recalcul avec hybrid-drt : pas de mode (MAP/HMC) à choisir, ~0,3 s par spectre."""
+    with st.expander("🔁 Recalculer des DRT (hybrid-drt, ~0,3 s par spectre)"):
+        if not ok:
+            st.error(f"Moteur DRT indisponible : {why}.")
+            return
+        chosen = st.multiselect("Spectres", sorted(results.eis.spectra), key="recomp_keys")
+        busy = st.session_state.get(RECOMPUTE) is not None or st.session_state.get(S.ANALYSIS_RUN) is not None
+        if st.button("Recalculer", disabled=not chosen or busy, key="recomp_hybdrt"):
+            st.session_state[RECOMPUTE] = DRTRecomputeRun(results, chosen, config, None)
+            st.rerun()
         if st.session_state.get(RECOMPUTE) is not None:
             _progress_fragment(RECOMPUTE, "Recalcul DRT")
         for k, msg in (st.session_state.pop("_recompute_errors", None) or {}).items():

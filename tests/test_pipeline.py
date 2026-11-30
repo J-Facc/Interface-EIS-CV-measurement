@@ -147,7 +147,7 @@ class _FakeDRT:
 def fake_drt(monkeypatch):
     fake = _FakeDRT()
     monkeypatch.setattr(drt_engine, "fit_drt", fake)
-    monkeypatch.setattr(drt_engine, "engine_available", lambda: (True, None))
+    monkeypatch.setattr(drt_engine, "engine_available", lambda *a, **k: (True, None))
     return fake
 
 
@@ -165,7 +165,7 @@ def _fake_drt_run():
     fake = _FakeDRT()
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(drt_engine, "fit_drt", fake)
-        mp.setattr(drt_engine, "engine_available", lambda: (True, None))
+        mp.setattr(drt_engine, "engine_available", lambda *a, **k: (True, None))
         cfg = make_config(enabled=True, mode="optimize")
         fa = (replicate_assignments("probe", 0.0, _RCT_PROBE, 3, 0, "probe")
               + replicate_assignments("hybridization", _C1, _RCT_C1, 3, 10, "c1"))
@@ -240,7 +240,7 @@ def test_the_measurement_model_runs_on_raw_replicates_before_any_fit(monkeypatch
 
     monkeypatch.setattr(pipeline, "analyze_replicates", spy_mm)
     monkeypatch.setattr(pipeline, "fit_replicate_group", spy_fit)
-    monkeypatch.setattr(drt_engine, "engine_available", lambda: (True, None))
+    monkeypatch.setattr(drt_engine, "engine_available", lambda *a, **k: (True, None))
     monkeypatch.setattr(drt_engine, "fit_drt", spy_drt)
     fa = (replicate_assignments("probe", 0.0, _RCT_PROBE, 3, 0, "probe")
           + replicate_assignments("hybridization", _C1, _RCT_C1, 3, 10, "c1"))
@@ -555,7 +555,7 @@ def test_err3_a_drt_bug_propagates(fake_drt):
 
 def test_a_missing_drt_engine_is_reported_once_at_session_level(monkeypatch):
     calls = []
-    monkeypatch.setattr(drt_engine, "engine_available", lambda: (False, "CmdStan introuvable"))
+    monkeypatch.setattr(drt_engine, "engine_available", lambda *a, **k: (False, "CmdStan introuvable"))
     monkeypatch.setattr(drt_engine, "fit_drt", lambda *a, **k: calls.append(a))
     session, _ = run_pipeline(replicate_assignments("probe", 0.0, _RCT_PROBE, 3, 0, "probe"),
                               make_config(mode="optimize"))

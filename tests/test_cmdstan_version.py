@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from drt import engine
+from drt import engine_bayes as engine  # internes de bayes_drt2 (la façade drt.engine délègue)
 from drt.cmdstan_version import (
     PINNED_CMDSTAN_VERSION,
     installed_version,

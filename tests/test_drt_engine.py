@@ -19,7 +19,7 @@ import pytest
 
 from core.models import EISSpectrum
 from drt import diagnostics as dg
-from drt import engine
+from drt import engine_bayes as engine  # internes de bayes_drt2 (la façade drt.engine délègue)
 
 _HAVE_ENGINE, _WHY = engine.engine_available()
 _NEEDS_ENGINE = pytest.mark.skipif(
@@ -379,7 +379,7 @@ def _summary(fr) -> dict:
 _ISOLATED_FIT = """
 import json, sys
 from tests.test_drt_engine import _sized_spectrum, _summary
-from drt import engine
+from drt import engine_bayes as engine  # noqa: E402
 n, kw = int(sys.argv[1]), json.loads(sys.argv[2])
 print(json.dumps(_summary(engine.fit_drt(_sized_spectrum(n), **kw))))
 """

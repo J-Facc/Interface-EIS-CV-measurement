@@ -49,20 +49,44 @@ class CircuitSettings(BaseModel):
         default_factory=_default_circuit_parameters)
 
 
+class HybDRTEngineSettings(BaseModel):
+    # Réglages du moteur hybrid-drt (drt/engine_hybdrt.py, fit.drt.engine = hybdrt). Valeurs
+    # = défauts du moteur (DEFAULT_*, justifiés dans drt/engine_hybdrt.py et drt/PROVENANCE.md
+    # §6) : tests/test_config.py garde cette égalité. Clé inconnue refusée.
+    model_config = ConfigDict(extra="forbid")
+
+    nonneg: bool = True
+    max_iter: int = 200          # itérations QPHB (amont : 50, non convergé sur Randles)
+    n_tau: int = 2000            # points de la grille τ d'évaluation
+    extend_decades: float = 1.0  # grille τ prolongée de N décades au-delà de la fenêtre mesurée
+
+
+#: Moteurs DRT reconnus (drt/engine.py : ENGINES) — dupliqués ici pour que la validation de la
+#: config n'importe pas le moteur ; tests/test_config.py garde l'égalité.
+DRT_ENGINES = ("bayes_drt2", "hybdrt")
+
+
 class DRTSettings(BaseModel):
-    # DRT du pipeline (drt/engine.py), sur chaque réplicat brut ET la moyenne de chaque
-    # groupe : 'optimize' (MAP, aperçu ~1 s) ou 'sample' (HMC, diagnostics de
-    # convergence et intervalles, plusieurs minutes par spectre). La grille τ n'est
-    # PAS configurée ici : bayes_drt2 la construit depuis les fréquences mesurées.
+    # DRT du pipeline (drt/engine.py, façade), sur chaque réplicat brut ET la moyenne de
+    # chaque groupe. Moteur choisi par `engine` :
+    #   * bayes_drt2 (défaut) : 'optimize' (MAP, aperçu ~1 s) ou 'sample' (HMC, diagnostics
+    #     de convergence et intervalles, plusieurs minutes par spectre) — réglages À PLAT
+    #     ci-dessous (inchangés : anciennes configs et archives restent valides) ;
+    #   * hybdrt : hybrid-drt (QPHB, ~0,3 s/spectre, bande de crédibilité) — réglages dans
+    #     le sous-bloc `hybdrt`. `mode` et les réglages HMC/L-BFGS ne s'y appliquent pas.
+    # La grille τ de bayes_drt2 n'est PAS configurée ici : il la construit depuis les
+    # fréquences mesurées.
     #
     # Les réglages d'inversion ci-dessous reprennent À L'IDENTIQUE les défauts de
-    # drt/engine.py (DEFAULT_*, justifiés dans drt/VALIDATION_REGLAGES.md) :
+    # drt/engine_bayes.py (DEFAULT_*, justifiés dans drt/VALIDATION_REGLAGES.md) :
     # tests/test_config.py garde cette égalité. Les omettre = ces défauts.
     # Clé inconnue = ValidationError (extra='forbid') : une faute de frappe ne doit
     # pas être ignorée en silence. Ni tau_min ni tau_max n'existent : le moteur ne les lit pas.
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
+    engine: str = "bayes_drt2"
+    hybdrt: HybDRTEngineSettings = Field(default_factory=HybDRTEngineSettings)
     mode: str = "optimize"
     nonneg: bool = True
     init_from_ridge: bool = True
@@ -83,6 +107,13 @@ class DRTSettings(BaseModel):
             raise ValueError(f"fit.drt.tau_window doit valoir [tau_min, tau_max] avec 0 < tau_min < tau_max "
                              f"(reçu {v!r})")
         return [float(v[0]), float(v[1])]
+
+    @field_validator("engine")
+    @classmethod
+    def _engine_valid(cls, v: str) -> str:
+        if v not in DRT_ENGINES:
+            raise ValueError(f"fit.drt.engine doit valoir l'un de {DRT_ENGINES} (reçu {v!r})")
+        return v
 
     @field_validator("mode")
     @classmethod
