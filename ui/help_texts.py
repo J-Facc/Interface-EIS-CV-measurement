@@ -60,6 +60,17 @@ REPRODUCIBILITY_GLOSSARY = {
     "R_CV_files_pct": ("Coefficient de variation R_std / R_mean.", "%"),
 }
 
+KK_GLOSSARY = {
+    "Verdict KK": ("Verdict UNIQUE du dépôt (fits.kk_validation.kk_verdict) : les résidus sont-ils de "
+                   "l'ordre du bruit mesuré (structure d'erreur des réplicats) ? « — » sans niveau de bruit. "
+                   "Signalé, jamais excluant.", "—"),
+    "M": ("Nombre d'éléments RC du circuit de Voigt Lin-KK (τ fixés, log-espacés sur la fenêtre mesurée), "
+          "choisi par le critère µ de Schönleber.", "—"),
+    "µ": ("µ = 1 − Σ|R_k < 0| / Σ R_k ≥ 0 : passe sous 0,85 quand le circuit commence à suivre le bruit.", "—"),
+    "RMS (%)": ("√(moyenne(r_Re² + r_Im²)/2), r = (Z − Z_KK)/|Z| : formule du script de référence.", "%"),
+    "max (%)": ("Plus grand |r_Re| ou |r_Im|.", "%"),
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Menus « Comment lire… » : titre, puis paragraphes (Markdown)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -122,3 +133,36 @@ def glossary_rows(glossary: dict) -> list:
 def how_to_read_markdown(text: dict) -> str:
     """Un menu « Comment lire… » en Markdown (une sous-partie en gras par section)."""
     return "\n\n".join(f"**{title}.** {body}" for title, body in text["sections"])
+
+
+KK_HOW_TO_READ = {
+    "title": "ℹ️ Comment lire la validité Kramers-Kronig",
+    "sections": [
+        ("Ce que montre le graphique",
+         "L'écart, en % de |Z|, entre le spectre mesuré et le circuit de Voigt Lin-KK qui l'approche "
+         "le mieux, pour la partie réelle et la partie imaginaire, en fonction de la fréquence. Un tel "
+         "circuit respecte par construction les relations de Kramers-Kronig (système linéaire, causal, "
+         "stable) : ce qu'il ne peut pas reproduire n'est pas KK-cohérent."),
+        ("Comment il est calculé",
+         "Lin-KK (Boukamp 1995) : R0 + Σ R_k/(1 + jωτ_k) + 1/(jωC) + jωL, τ_k fixés et log-espacés, "
+         "moindres carrés linéaires pondérés par 1/|Z|. Le nombre d'éléments M est choisi par le critère "
+         "µ de Schönleber (2014) : on retient le début de la DERNIÈRE plage où µ < 0,85 (le script de "
+         "référence s'arrête au premier franchissement, M y est un peu plus petit)."),
+        ("Comment le lire",
+         "Des résidus petits et répartis au hasard autour de 0 : données KK-cohérentes. Une TENDANCE "
+         "(résidus de même signe sur une plage de fréquences, en S, en marche) signe une violation : "
+         "dérive du système pendant la mesure, non-linéarité, changement de calibre de l'appareil."),
+        ("Ce qu'il faut surveiller",
+         "Le verdict ne vient PAS d'un seuil fixe sur la RMS. Il compare chaque résidu au bruit mesuré "
+         "sur les réplicats du groupe (structure d'erreur d'Orazem) et compte les points hors de ±2σ. "
+         "Exemple mesuré : un saut de 2 % sous 10 Hz laisse la RMS à 0,30 % (« conforme » au seuil "
+         "de 1 % du script) mais est déclaré NON conforme par ce test. À l'inverse, une RMS de 1,5 % "
+         "peut être conforme si le spectre est très bruité."),
+        ("Limites",
+         "Sans au moins 3 réplicats, le niveau de bruit est inconnu et aucun verdict n'est rendu. Un "
+         "RC idéal (Debye) étroit est mal décrit par une grille de τ fixés : petits résidus "
+         "oscillants sans violation réelle. Le verdict est signalé, jamais excluant : le spectre reste "
+         "analysé."),
+    ],
+}
+

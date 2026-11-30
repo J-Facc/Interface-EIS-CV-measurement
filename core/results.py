@@ -25,6 +25,7 @@ import numpy as np
 from core.drt_peak import MainPeak
 from core.drt_peaks import PeakTable
 from core.version import APP_VERSION
+from fits.kk_validation import kk_indicators
 
 #: Pondération du fit : structure d'erreur d'Orazem (≥ 3 réplicats) ou repli proportionnel.
 WEIGHTING_ORAZEM = "orazem"
@@ -257,6 +258,10 @@ class SpectrumRecord:
     fit_error: Optional[str] = None
     drt: Optional[DRTRecord] = None
     drt_error: Optional[str] = None
+    # Indicateurs Lin-KK au format du script de référence (M, µ, RMS %, max %, résidus en % de
+    # |Z|) — AFFICHAGE seulement, aucun verdict : le verdict est ``kk_conform`` (kk_verdict).
+    # JSON-compatible ; vide pour les archives antérieures. Voir :func:`kk_details_of`.
+    kk_details: dict = field(default_factory=dict)
 
     @property
     def is_mean(self) -> bool:
@@ -271,9 +276,29 @@ class SpectrumRecord:
                           "electrode": self.electrode, "step": self.step, "replicate": self.replicate,
                           "concentration": self.concentration, "kk_conform": self.kk_conform,
                           "kk_message": self.kk_message, "fit_error": self.fit_error,
-                          "drt_error": self.drt_error,
+                          "drt_error": self.drt_error, "kk_details": self.kk_details,
                           "fit": self.fit.meta() if self.fit else None,
                           "drt": self.drt.meta() if self.drt else None})
+
+
+def kk_details_of(f, Zre, Zim) -> dict:
+    """Indicateurs Lin-KK d'un spectre (convention de l'app : Zim = −Im(Z) > 0), en dict JSON.
+
+    ``fits.kk_validation.kk_indicators`` avec R0 + Voigt + C + L. Clés : ``M``, ``mu``,
+    ``mu_criterion_met``, ``rms_pct``, ``max_pct``, ``res_re_pct``/``res_im_pct`` (listes, ordre
+    du spectre, convention PHYSIQUE Z − Z_KK), ``add_capacitance``, ``add_inductance``,
+    ``m_rule``. Spectre invalide → ``{"error": message}`` (jamais d'exception).
+    """
+    try:
+        ind = kk_indicators(np.asarray(f, dtype=float),
+                            np.asarray(Zre, dtype=float) - 1j * np.asarray(Zim, dtype=float))
+    except ValueError as exc:
+        return {"error": f"Lin-KK impossible : {exc}"}
+    return _jsonable({"M": ind.M, "mu": ind.mu, "mu_criterion_met": ind.mu_criterion_met,
+                      "rms_pct": ind.rms_pct, "max_pct": ind.max_pct,
+                      "res_re_pct": ind.res_re_pct, "res_im_pct": ind.res_im_pct,
+                      "add_capacitance": ind.add_capacitance, "add_inductance": ind.add_inductance,
+                      "m_rule": "dernier franchissement de µ = 0,85 (Schönleber, lecture du dépôt)"})
 
 
 @dataclass

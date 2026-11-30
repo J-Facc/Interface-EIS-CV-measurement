@@ -260,7 +260,8 @@ def _spectrum_from(meta: dict, cols: dict, drt_cols: Optional[dict]) -> Spectrum
                           electrode=int(meta["electrode"]), step=meta["step"], replicate=meta.get("replicate"),
                           concentration=None if conc is None else float(conc), f=cols["f"], Zre=cols["Zre"],
                           Zim=cols["Zim"], kk_conform=meta.get("kk_conform"), kk_message=meta.get("kk_message") or "",
-                          fit=fit, fit_error=meta.get("fit_error"), drt=drt, drt_error=meta.get("drt_error"))
+                          fit=fit, fit_error=meta.get("fit_error"), drt=drt, drt_error=meta.get("drt_error"),
+                          kk_details=dict(meta.get("kk_details") or {}))
 
 
 def read_archive(zip_bytes: bytes) -> tuple:

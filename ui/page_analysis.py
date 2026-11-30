@@ -17,11 +17,11 @@ from core.analysis import AnalysisRun, DRTRecomputeRun
 from core.config import config_to_dict, load_config
 from core.experiment import format_concentration
 from core.pipeline import InvalidAnalysisInput
-from core.report_tables import (drt_rows, failure_rows, group_rows, peak_reproducibility_rows, peak_rows,
+from core.report_tables import (drt_rows, failure_rows, group_rows, kk_rows, peak_reproducibility_rows, peak_rows,
                                 peak_summary_rows, rct_rows)
 from ui import help_texts as H
 from core.results import WEIGHTING_LABELS
-from plotting.eis_plots import drt_peak_figure, fit_nyquist_figure
+from plotting.eis_plots import drt_peak_figure, fit_nyquist_figure, kk_residuals_figure
 from ui import nav
 from core import app_state as S
 from ui.circuit_editor import circuit_editor
@@ -212,6 +212,27 @@ def _render_recompute(results, config: dict) -> None:
             st.error(f"DRT de « {k} » non recalculée : {msg}")
 
 
+def _render_kk(results, gk: str, sp, theme: str) -> None:
+    """Validité KK d'un spectre : indicateurs Lin-KK du groupe et graphique des résidus du spectre."""
+    st.markdown("**Validité Kramers-Kronig** — verdict unique du dépôt + indicateurs Lin-KK (information)")
+    keys = [s.key for s in results.eis.group_spectra(gk)]
+    st.dataframe(pd.DataFrame(kk_rows(results, keys)), hide_index=True, width="stretch")
+    d = sp.kk_details or {}
+    if d.get("res_re_pct") is not None:
+        verdict = {True: "verdict : conforme", False: "verdict : NON conforme"}.get(sp.kk_conform, "verdict : —")
+        st.plotly_chart(kk_residuals_figure(sp.f, d["res_re_pct"], d["res_im_pct"], M=d.get("M"), mu=d.get("mu"),
+                                            rms_pct=d.get("rms_pct"), max_pct=d.get("max_pct"), verdict=verdict,
+                                            title=f"{sp.key} — résidus Kramers-Kronig", theme_mode=theme),
+                        width="stretch", key="kk_res_fig")
+    elif d.get("error"):
+        st.caption(d["error"])
+    else:
+        st.caption("Indicateurs Lin-KK absents (résultats antérieurs : relancer l'analyse).")
+    with st.expander(H.KK_HOW_TO_READ["title"]):
+        st.markdown(H.how_to_read_markdown(H.KK_HOW_TO_READ))
+        st.dataframe(pd.DataFrame(H.glossary_rows(H.KK_GLOSSARY)), hide_index=True, width="stretch")
+
+
 def _render_recompute_hybdrt(results, config: dict, ok: bool, why) -> None:
     """Recalcul avec hybrid-drt : pas de mode (MAP/HMC) à choisir, ~0,3 s par spectre."""
     with st.expander("🔁 Recalculer des DRT (hybrid-drt, ~0,3 s par spectre)"):
@@ -254,6 +275,7 @@ def _render_rct_tab(results, theme: str) -> None:
         (st.warning if g.status != "failed" else st.error)(g.message)
     if g.kk_state == "non conforme":
         st.warning(f"⚠️ Verdict Kramers-Kronig non conforme (signalé, non exclu) : {g.kk_message}")
+    _render_kk(results, gk, sp, theme)
     if sp.fit is None:
         st.error(f"Aucun fit pour ce spectre : {sp.fit_error or 'non calculé'}")
         return

@@ -387,3 +387,46 @@ def bode_means_figure(items: list, title: str = "", theme_mode: str = "light") -
     fig.update_xaxes(type="log")
     fig.update_yaxes(type=ytype)
     return fig
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# v4 — Résidus Lin-KK d'un spectre (indicateurs du script de référence, sans verdict)
+# ═════════════════════════════════════════════════════════════════════════════
+
+def kk_residuals_figure(f, res_re_pct, res_im_pct, *, M=None, mu=None, rms_pct=None, max_pct=None,
+                        verdict: str = "", title: str = "", theme_mode: str = "light") -> go.Figure:
+    """Résidus Lin-KK (Re et Im, en % de |Z|) en fonction de la fréquence (échelle log).
+
+    Reçoit les valeurs déjà calculées (``SpectrumRecord.kk_details``) ; titre : M, µ, RMS, max
+    et, s'il est fourni, le verdict du dépôt (``kk_verdict``).
+    """
+    theme = get_theme(theme_mode)
+    f = np.asarray(f, dtype=float)
+    order = np.argsort(f)
+    fig = go.Figure()
+    for y, name, color, symbol in ((res_re_pct, "Re", theme["colors"][0], "circle"),
+                                   (res_im_pct, "Im", theme["colors"][3], "square")):
+        y = np.asarray(y, dtype=float)
+        fig.add_trace(go.Scatter(
+            x=f[order], y=y[order], mode="lines+markers", name=f"Résidu {name}",
+            line=dict(color=color, width=1.5), marker=dict(color=color, size=6, symbol=symbol),
+            hovertemplate=f"<b>Résidu {name}</b><br>f = %{{x:.3e}} Hz<br>%{{y:.3f}} %<extra></extra>"))
+    fig.add_hline(y=0.0, line=dict(color=theme["text"], width=1))
+    parts = []
+    if M is not None:
+        parts.append(f"M = {int(M)}")
+    if mu is not None:
+        parts.append(f"µ = {float(mu):.2f}")
+    if rms_pct is not None:
+        parts.append(f"RMS = {float(rms_pct):.2f} %")
+    if max_pct is not None:
+        parts.append(f"max = {float(max_pct):.2f} %")
+    head = title or "Résidus Kramers-Kronig (Lin-KK)"
+    sub = " · ".join(parts) + (f" — {verdict}" if verdict else "")
+    fig.update_layout(
+        title=f"{head}<br><sup>{sub}</sup>" if sub else head,
+        xaxis=dict(title="f (Hz)", type="log"),
+        yaxis=dict(title="(Z − Z_KK) / |Z| (%)", zeroline=False),
+        legend=dict(orientation="h", x=0.0, y=-0.2), hovermode="closest", height=420)
+    apply_theme_to_figure(fig, theme_mode)
+    return fig
