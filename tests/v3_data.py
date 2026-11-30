@@ -7,6 +7,7 @@ import numpy as np
 
 from core.analysis import AnalysisRun
 from core.drt_peak import main_peak
+from core.drt_peaks import analyze_peaks
 from core.experiment import Channel, Experiment, Measurement
 from core.results import DRTRecord, Failure
 from tests.synthetic_data import make_config, orazem_noisy_arrays
@@ -30,9 +31,12 @@ def _fake_drt(sp, mode="sample"):
     tau = np.logspace(-6, 1, 80)
     rct = float(sp.fit.target_value) if sp.fit else 1000.0
     gamma = rct / (0.5 * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((np.log(tau) - np.log(3e-3)) / 0.5) ** 2)
+    peaks = analyze_peaks(tau, gamma, freq=sp.f, Z=np.asarray(sp.Zre) - 1j * np.asarray(sp.Zim),
+                          gamma_lo=gamma * 0.9, gamma_hi=gamma * 1.1)
     return DRTRecord(mode, tau, gamma, main_peak(tau, gamma, [1e-5, 1e-1]), rct * 1.02, 12.5, "peak_penultimate",
                      rct * 1.3, True, sp.Zre * 1.001, sp.Zim * 0.999, gamma * 0.9, gamma * 1.1,
-                     {"rhat_max": 1.003, "divergences": 0, "alerts": []}, ["note"])
+                     {"rhat_max": 1.003, "divergences": 0, "alerts": []}, ["note"],
+                     extras={"engine": "bayes_drt2", "peaks": peaks.to_dict()})
 
 
 def build_session():

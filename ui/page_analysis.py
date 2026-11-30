@@ -17,7 +17,9 @@ from core.analysis import AnalysisRun, DRTRecomputeRun
 from core.config import config_to_dict, load_config
 from core.experiment import format_concentration
 from core.pipeline import InvalidAnalysisInput
-from core.report_tables import drt_rows, failure_rows, group_rows, rct_rows
+from core.report_tables import (drt_rows, failure_rows, group_rows, peak_reproducibility_rows, peak_rows,
+                                peak_summary_rows, rct_rows)
+from ui import help_texts as H
 from core.results import WEIGHTING_LABELS
 from plotting.eis_plots import drt_peak_figure, fit_nyquist_figure
 from ui import nav
@@ -148,7 +150,42 @@ def _render_drt_tab(results, config: dict, theme: str) -> None:
                                             theme_mode=theme), width="stretch", key="drt_fig")
     st.markdown("**Diagnostics par spectre**")
     st.dataframe(pd.DataFrame(drt_rows(results)), hide_index=True, width="stretch")
+    if ce is not None:
+        _render_peaks(results, config, ce)
     _render_recompute(results, config)
+
+
+def _render_peaks(results, config: dict, ce) -> None:
+    """Pics de γ(τ) d'un groupe : table, résumé (R_pol, fit RC), reproductibilité entre réplicats."""
+    eis = results.eis
+    gs = _groups_of(results, ce)
+    if not gs:
+        return
+    st.markdown("**Pics de γ(τ)** — tous les pics, bornes d'intégration, R de chaque pic, fit RC")
+    gk = st.selectbox("Groupe", [g.key for g in gs], format_func=lambda k: _group_label(eis.groups[k]),
+                      key=f"peaks_group_{ce}")
+    keys = [s.key for s in eis.group_spectra(gk)]
+    rows = peak_rows(results, keys)
+    if not rows:
+        st.info("Aucune table de pics pour ce groupe (DRT non calculée, ou résultats antérieurs à "
+                "l'analyse des pics : relancer l'analyse ou recalculer la DRT).")
+        return
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.dataframe(pd.DataFrame(peak_summary_rows(results, keys)), hide_index=True, width="stretch")
+    with st.expander(H.PEAKS_HOW_TO_READ["title"]):
+        st.markdown(H.how_to_read_markdown(H.PEAKS_HOW_TO_READ))
+        st.dataframe(pd.DataFrame(H.glossary_rows({**H.PEAK_GLOSSARY, **H.PEAK_TABLE_SUMMARY_GLOSSARY})),
+                     hide_index=True, width="stretch")
+    tol = float(((config.get("fit") or {}).get("drt") or {}).get("peaks", {}).get("match_tol_dec", 0.30))
+    rep = peak_reproducibility_rows(results, gk, tol)
+    st.markdown("**Reproductibilité des pics entre réplicats** (pics de la moyenne retrouvés dans chaque réplicat)")
+    if rep:
+        st.dataframe(pd.DataFrame(rep), hide_index=True, width="stretch")
+    else:
+        st.caption("Indisponible : pas de DRT du spectre moyen, ou aucun pic.")
+    with st.expander(H.REPRODUCIBILITY_HOW_TO_READ["title"]):
+        st.markdown(H.how_to_read_markdown(H.REPRODUCIBILITY_HOW_TO_READ))
+        st.dataframe(pd.DataFrame(H.glossary_rows(H.REPRODUCIBILITY_GLOSSARY)), hide_index=True, width="stretch")
 
 
 def _render_recompute(results, config: dict) -> None:

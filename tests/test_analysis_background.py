@@ -10,7 +10,8 @@ import core.analysis as analysis_mod
 from core.analysis import AnalysisRun, DRTRecomputeRun, build_group_payloads, eis_group_task
 from core.background import BackgroundRun, default_workers
 from core.experiment import Channel, Experiment, Measurement
-from core.report_tables import drt_rows, failure_rows, group_rows, rct_rows
+from core.report_tables import (drt_rows, failure_rows, group_rows, peak_reproducibility_rows, peak_rows,
+                                peak_summary_rows, rct_rows)
 from core.results import GROUP_FALLBACK, GROUP_OK, KK_UNDETERMINED, WEIGHTING_PROPORTIONAL
 from tests.synthetic_data import make_config, orazem_noisy_arrays
 
@@ -199,6 +200,12 @@ def test_full_run_in_processes_with_the_hybdrt_engine(setup):
         assert sp.drt is not None and sp.drt.peak.ok, (sp.key, sp.drt_error)
         assert sp.drt.mode == "qphb" and sp.drt.converged and sp.drt.gamma_lo is not None
     assert res.eis.spectra["EIS_C1_E1_probe_mean"].drt.rct_main == pytest.approx(3000, rel=0.10)
+    # Pics : calculés dans le worker, par la courbure (hybrid-drt), reproductibilité par groupe.
+    mean_peaks = res.eis.spectra["EIS_C1_E1_probe_mean"].drt.peaks
+    assert mean_peaks.method == "hybdrt_curvature" and mean_peaks.n_peaks >= 1
+    rows = peak_reproducibility_rows(res, "C1_E1_probe")
+    assert rows and rows[0]["found_in_files"].endswith("/3")
+    assert len(peak_rows(res)) >= len(res.eis.spectra)
     # Recalcul d'UN spectre (pas de mode à choisir) : seul lui change, résultat identique (déterministe).
     before = {k: s.drt for k, s in res.eis.spectra.items()}
     rr = DRTRecomputeRun(res, ["EIS_C1_E1_probe_r1"], _hybdrt_config(), None, executor_kind="sync")
@@ -206,3 +213,56 @@ def test_full_run_in_processes_with_the_hybdrt_engine(setup):
     assert res.eis.spectra["EIS_C1_E1_probe_r1"].drt is not before["EIS_C1_E1_probe_r1"]
     assert all(res.eis.spectra[k].drt is before[k] for k in before if k != "EIS_C1_E1_probe_r1")
     assert np.allclose(res.eis.spectra["EIS_C1_E1_probe_r1"].drt.gamma, before["EIS_C1_E1_probe_r1"].gamma)
+
+
+def test_drt_task_attaches_a_peak_table_whatever_the_engine(setup, monkeypatch):
+    """Moteur factice (partout) : la table des pics est calculée dans la tâche DRT, sur γ(τ) rendu
+    par le moteur, avec les réglages fit.drt.peaks, et suit le DRTRecord (JSON)."""
+    import drt.engine as eng
+    from core.models import FitResult
+
+    tau = np.logspace(-6, 1, 300)
+    ln = np.log(tau)
+    gamma = sum(R * np.exp(-0.5 * ((ln - np.log(t)) / 0.4) ** 2) / (0.4 * np.sqrt(2 * np.pi))
+                for R, t in ((2500.0, 2e-3), (800.0, 0.3)))
+
+    def fake_fit_drt(sp, **kw):
+        n = len(sp.f)
+        return FitResult(model_name=eng.MODEL_NAME, params={"Rct": 2500.0, "Rp": 3300.0, "drt_mode": "optimize"},
+                         params_std={"Rct": float("nan")}, Zfit_re=np.asarray(sp.Zre, float),
+                         Zfit_im=np.asarray(sp.Zim, float), chi2_reduced=float("nan"), residuals_re=np.zeros(n),
+                         residuals_im=np.zeros(n), target_param="Rct", target_value=2500.0,
+                         target_std=float("nan"), converged=True, drt_tau=tau, drt_gamma=gamma, drt_mode="optimize",
+                         drt_diagnostics={}, drt_extras={"engine": "bayes_drt2"})
+
+    monkeypatch.setattr(eng, "fit_drt", fake_fit_drt)
+    monkeypatch.setattr(eng, "engine_available", lambda *a, **k: (True, None))
+    exp, ms = setup
+    cfg = make_config(enabled=True, mode="optimize")
+    cfg["fit"]["drt"]["peaks"]["labels"] = [{"tau_min": 0.05, "tau_max": 5.0, "name": "Diffusion"}]
+    run = AnalysisRun(exp, ms, cfg, executor_kind="sync")
+    assert run.wait(timeout=300)
+    res = run.results
+    for sp in res.eis.spectra.values():
+        t = sp.drt.peaks
+        assert t.method == "maxima" and t.n_peaks == 2, sp.key          # pas de candidats moteur : maxima
+        assert [r["Label"] for r in t.rows] == ["Pic 1", "Diffusion"]
+        assert t.rows[0]["R_peak_Ohm"] == pytest.approx(2500.0, rel=0.02)
+        assert "R_fit_Ohm" in t.rows[0] and t.voigt is not None
+        assert sp.drt.engine == "bayes_drt2"
+    rows = peak_reproducibility_rows(res, "C1_E1_probe")
+    assert [r["found_in_files"] for r in rows] == ["3/3", "3/3"]
+    assert rows[0]["R_std_files_Ohm"] == pytest.approx(0.0, abs=1e-9)       # même γ pour tous
+    assert {r["Spectre"] for r in peak_summary_rows(res)} == set(res.eis.spectra)
+    assert peak_reproducibility_rows(res, "inconnu") == []
+
+
+def test_invalid_peak_settings_are_refused_before_any_computation(setup):
+    from core.analysis import InvalidAnalysisInput
+
+    exp, ms = setup
+    cfg = make_config(enabled=True)
+    cfg["fit"]["drt"]["peaks"]["method"] = "courbure"
+    with pytest.raises(InvalidAnalysisInput, match="pics"):
+        AnalysisRun(exp, ms, cfg, executor_kind="sync")
+

@@ -23,6 +23,7 @@ from typing import Optional
 import numpy as np
 
 from core.drt_peak import MainPeak
+from core.drt_peaks import PeakTable
 from core.version import APP_VERSION
 
 #: Pondération du fit : structure d'erreur d'Orazem (≥ 3 réplicats) ou repli proportionnel.
@@ -152,6 +153,8 @@ def _drt_summary(fr) -> dict:
         "cmdstan_version": diag.get("cmdstan_version"),
         "duration_s": diag.get("duration_s"), "computed_at": diag.get("computed_at"),
         "reconstruction_error_rms": getattr(fr, "reconstruction_error", None),
+        "engine_name": diag.get("engine_name"),
+        "qphb_converged": diag.get("qphb_converged"),
     })
 
 
@@ -174,6 +177,19 @@ class DRTRecord:
     gamma_hi: Optional[np.ndarray] = None
     diagnostics: dict = field(default_factory=dict)
     warnings: list = field(default_factory=list)
+    # Résultats enrichis, JSON-compatibles (``FitResult.drt_extras`` du moteur, puis
+    # post-traitements) : ``engine``, ``peaks`` (core.drt_peaks.PeakTable.to_dict())…
+    extras: dict = field(default_factory=dict)
+
+    @property
+    def engine(self) -> str:
+        """Moteur qui a produit cette DRT (``bayes_drt2`` pour les archives antérieures à v4)."""
+        return str(self.extras.get("engine") or self.diagnostics.get("engine_name") or "bayes_drt2")
+
+    @property
+    def peaks(self) -> Optional[PeakTable]:
+        """Table des pics (``core/drt_peaks.py``), ou None si non calculée."""
+        return PeakTable.from_dict(self.extras.get("peaks"))
 
     @property
     def rct_main(self) -> float:
@@ -190,14 +206,16 @@ class DRTRecord:
                    rct_engine_source=str(p.get("rct_source") or ""), rp=_f(p.get("Rp")),
                    converged=bool(fr.converged), Zfit_re=arr(fr.Zfit_re), Zfit_im=arr(fr.Zfit_im),
                    gamma_lo=arr(fr.drt_gamma_lo), gamma_hi=arr(fr.drt_gamma_hi),
-                   diagnostics=_drt_summary(fr), warnings=[str(w) for w in fr.warnings or []])
+                   diagnostics=_drt_summary(fr), warnings=[str(w) for w in fr.warnings or []],
+                   extras=_jsonable(getattr(fr, "drt_extras", None) or {}))
 
     def meta(self) -> dict:
         return _jsonable({"mode": self.mode, "peak": self.peak.to_dict() if self.peak else None,
                           "rct_engine": self.rct_engine, "rct_engine_std": self.rct_engine_std,
                           "rct_engine_source": self.rct_engine_source, "rp": self.rp,
                           "converged": self.converged, "diagnostics": self.diagnostics,
-                          "warnings": self.warnings, "has_ci": self.gamma_lo is not None})
+                          "warnings": self.warnings, "has_ci": self.gamma_lo is not None,
+                          "extras": self.extras})
 
 
     @classmethod
@@ -211,7 +229,8 @@ class DRTRecord:
                    Zfit_im=None if Zfit_im is None else np.asarray(Zfit_im, dtype=float),
                    gamma_lo=None if gamma_lo is None else np.asarray(gamma_lo, dtype=float),
                    gamma_hi=None if gamma_hi is None else np.asarray(gamma_hi, dtype=float),
-                   diagnostics=dict(d.get("diagnostics") or {}), warnings=list(d.get("warnings") or []))
+                   diagnostics=dict(d.get("diagnostics") or {}), warnings=list(d.get("warnings") or []),
+                   extras=dict(d.get("extras") or {}))
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 
+from core.drt_peaks import PEAK_COLUMNS, peak_reproducibility
 from core.experiment import format_concentration, step_sort_key
 from core.results import KK_NONCONFORM, WEIGHTING_LABELS, AnalysisResults
 
@@ -88,7 +89,7 @@ def drt_rows(results: AnalysisResults) -> list:
             continue
         diag = d.diagnostics or {}
         row.update({
-            "État": "✅" if d.peak.ok else "⚠️ pic absent", "Mode": d.mode,
+            "État": "✅" if d.peak.ok else "⚠️ pic absent", "Moteur": d.engine, "Mode": d.mode,
             "τ pic (s)": d.peak.tau_peak, "Rct_DRT pic principal (Ω)": d.rct_main,
             "Rct moteur (pénultième, Ω)": d.rct_engine, "Rp (Ω)": d.rp,
             "R̂ max": diag.get("rhat_max"), "Divergences": diag.get("divergences"),
@@ -97,6 +98,60 @@ def drt_rows(results: AnalysisResults) -> list:
         })
         rows.append(row)
     return rows
+
+
+def peak_rows(results: AnalysisResults, keys=None) -> list:
+    """Pics de γ(τ) (``core/drt_peaks.py``) : une ligne par pic et par spectre.
+
+    ``keys`` : spectres à inclure (None = tous). Colonnes : identification du spectre puis
+    :data:`core.drt_peaks.PEAK_COLUMNS` (glossaire : ``ui/help_texts.PEAK_GLOSSARY``).
+    """
+    wanted = None if keys is None else set(keys)
+    rows = []
+    for rec in sorted(results.eis.spectra.values(), key=_sort_key):
+        if (wanted is not None and rec.key not in wanted) or rec.drt is None:
+            continue
+        table = rec.drt.peaks
+        if table is None:
+            continue
+        for r in table.rows:
+            row = {"Spectre": rec.key, "Canal": rec.channel_id, "Électrode": rec.electrode, "Étape": rec.step,
+                   "Réplicat": rec.label}
+            row.update({c: r.get(c) for c in PEAK_COLUMNS if c in r})
+            rows.append(row)
+    return rows
+
+
+def peak_summary_rows(results: AnalysisResults, keys=None) -> list:
+    """Par spectre : méthode de détection, nombre de pics, R_pol, part hors pics, fit RC."""
+    wanted = None if keys is None else set(keys)
+    rows = []
+    for rec in sorted(results.eis.spectra.values(), key=_sort_key):
+        if (wanted is not None and rec.key not in wanted) or rec.drt is None or rec.drt.peaks is None:
+            continue
+        t = rec.drt.peaks
+        v = t.voigt or {}
+        rows.append({"Spectre": rec.key, "Méthode": t.method, "Pics": t.n_peaks, "R_pol": t.R_pol,
+                     "R_pol_peaks_sum": t.R_pol_peaks_sum, "R_pol_outside_peaks": t.R_pol_outside_peaks,
+                     "R_inf_Ohm": v.get("R_inf_Ohm"), "L_H": v.get("L_H"),
+                     "rms_rel": v.get("rms_rel"), "Remarques": t.message})
+    return rows
+
+
+def peak_reproducibility_rows(results: AnalysisResults, gkey: str, match_tol_dec: float = 0.30) -> list:
+    """Reproductibilité des pics d'un groupe : pics de la MOYENNE retrouvés dans les réplicats.
+
+    Arithmétique pure sur les tables enregistrées (rien n'est recalculé de la DRT).
+    """
+    g = results.eis.groups.get(gkey)
+    if g is None or not g.mean_key or g.mean_key not in results.eis.spectra:
+        return []
+    mean = results.eis.spectra[g.mean_key]
+    if mean.drt is None or mean.drt.peaks is None:
+        return []
+    reps = [results.eis.spectra[k].drt.peaks if results.eis.spectra.get(k) is not None
+            and results.eis.spectra[k].drt is not None else None for k in g.replicate_keys]
+    return peak_reproducibility(mean.drt.peaks, reps, match_tol_dec)
 
 
 def cv_rows(results: AnalysisResults) -> list:

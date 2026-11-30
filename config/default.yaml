@@ -51,6 +51,26 @@ fit:
       max_iter: 200         # itérations QPHB (défaut amont 50 : non convergé sur Randles)
       n_tau: 2000           # points de la grille τ d'évaluation
       extend_decades: 1.0   # grille τ = fenêtre mesurée ± 1 décade
+    # Analyse de TOUS les pics de γ(τ) (core/drt_peaks.py) : positions, bornes
+    # d'intégration, R de chaque pic, fit RC à τ fixés, reproductibilité entre réplicats.
+    # Post-traitement indépendant du moteur (≠ tau_window, pic PRINCIPAL d'étalonnage).
+    peaks:
+      # auto : pics trouvés par hybrid-drt dans la COURBURE de γ (sépare les épaulements, mais
+      # découpe parfois un arc très dispersé — CPE — en plusieurs pics), sinon maxima de γ ;
+      # maxima : toujours les maxima locaux (un épaulement n'est alors pas séparé).
+      method: auto
+      prominence: 0.03          # détection par maxima : proéminence ≥ 3 % de max γ
+      distance_dec: 0.25        # détection par maxima : pics distants d'au moins 0,25 décade
+      edge_frac: 0.01           # borne extérieure d'un pic : γ < 1 % de sa hauteur
+      snap_dec: 0.15            # pic trouvé dans la courbure aimanté sur un maximum à ±0,15 décade
+      stability_tol_dec: 0.15   # pic « retrouvé » dans une autre DRT de la même mesure (PFRT)
+      match_tol_dec: 0.30       # appariement des pics réplicats ↔ moyenne
+      pfrt_window_dec: 0.15     # probabilité PFRT d'un pic : maximum à ±0,15 décade
+      # Étiquettes physiques par PLAGE de τ (s), facultatives. Exemple :
+      # labels:
+      #   - {tau_min: 1.0e-5, tau_max: 1.0e-3, name: "Transfert de charge"}
+      #   - {tau_min: 1.0e-2, tau_max: 1.0e+1, name: "Diffusion"}
+      labels: []
     # --- bayes_drt2 seulement (ignorés par hybdrt) ---
     mode: optimize
     # Réglages d'inversion de drt/engine_bayes.py : valeurs = défauts du moteur
