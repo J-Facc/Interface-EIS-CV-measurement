@@ -154,6 +154,25 @@ def peak_reproducibility_rows(results: AnalysisResults, gkey: str, match_tol_dec
     return peak_reproducibility(mean.drt.peaks, reps, match_tol_dec)
 
 
+def kk_rows(results: AnalysisResults, keys=None) -> list:
+    """Validité Kramers-Kronig par spectre : verdict UNIQUE (kk_verdict) + indicateurs Lin-KK.
+
+    Les indicateurs (M, µ, RMS %, max %) sont ceux du script de référence, affichés à titre
+    d'information : ils ne décident de rien.
+    """
+    wanted = None if keys is None else set(keys)
+    rows = []
+    for rec in sorted(results.eis.spectra.values(), key=_sort_key):
+        if wanted is not None and rec.key not in wanted:
+            continue
+        d = rec.kk_details or {}
+        rows.append({"Spectre": rec.key, "Canal": rec.channel_id, "Électrode": rec.electrode, "Étape": rec.step,
+                     "Réplicat": rec.label, "Verdict KK": _kk_txt(rec.kk_conform), "M": d.get("M"),
+                     "µ": d.get("mu"), "RMS (%)": d.get("rms_pct"), "max (%)": d.get("max_pct"),
+                     "Remarques": d.get("error") or rec.kk_message})
+    return rows
+
+
 def cv_rows(results: AnalysisResults) -> list:
     """Courants de pic anodique, I_probe et ΔI/I par courbe CV."""
     out = []

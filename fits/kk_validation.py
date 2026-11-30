@@ -159,7 +159,7 @@ def schonleber_mu(R_k: np.ndarray) -> float:
     return 1.0 - neg / pos
 
 
-def _lin_kk_solve(omega: np.ndarray, Z: np.ndarray, M: int, add_cap: bool):
+def _lin_kk_solve(omega: np.ndarray, Z: np.ndarray, M: int, add_cap: bool, add_ind: bool = False):
     """Moindres carrés linéaires pondérés 1/|Z| pour M éléments (τ fixés)."""
     n = len(omega)
     tau = np.geomspace(1.0 / omega.max(), 1.0 / omega.min(), M)
@@ -170,6 +170,9 @@ def _lin_kk_solve(omega: np.ndarray, Z: np.ndarray, M: int, add_cap: bool):
     if add_cap:  # terme 1/(jωC) : partie imaginaire −1/ω, coefficient 1/C
         A_re = np.column_stack([A_re, np.zeros(n)])
         A_im = np.column_stack([A_im, -1.0 / omega])
+    if add_ind:  # terme jωL : partie imaginaire +ω, coefficient L (de signe libre)
+        A_re = np.column_stack([A_re, np.zeros(n)])
+        A_im = np.column_stack([A_im, omega])
     w = 1.0 / np.abs(Z)                         # pondération « modulus » [B95]
     A = np.vstack([A_re * w[:, None], A_im * w[:, None]])
     b = np.concatenate([Z.real * w, Z.imag * w])
@@ -184,6 +187,8 @@ def lin_kk(
     c: float = SCHONLEBER_C,
     max_M: Optional[int] = None,
     add_cap: bool = True,
+    add_inductance: bool = False,
+    M: Optional[int] = None,
 ) -> LinKKResult:
     """Test Lin-KK avec choix de M par le critère µ de Schönleber ([B95], [S14]).
 
@@ -194,6 +199,10 @@ def lin_kk(
             l'en-tête). Doit être dans ]0, 1[.
         max_M: plafond de M ; défaut ``min(nb de fréquences, LIN_KK_MAX_M)``.
         add_cap: ajoute une capacité série 1/(jωC) (comportement capacitif BF).
+        add_inductance: ajoute une inductance série jωL (câblage, haute fréquence), comme le
+            circuit R0 + L + Voigt du script de référence. Défaut False : le verdict du dépôt
+            (``kramers_kronig_check``) est inchangé.
+        M: nombre d'éléments IMPOSÉ (pas de choix par µ) — reproduction d'un calcul externe.
 
     Returns:
         LinKKResult.
@@ -216,24 +225,92 @@ def lin_kk(
         raise ValueError("Lin-KK : |Z| doit être fini et non nul en tout point.")
 
     omega = 2.0 * np.pi * f
-    cap = min(n, LIN_KK_MAX_M) if max_M is None else int(max_M)
-    if cap < 1:
-        raise ValueError(f"Lin-KK : max_M doit être ≥ 1 (reçu {max_M}).")
-
-    # Dernier franchissement de c (voir l'en-tête) : M* = 1 + max{M : µ(M) ≥ c}.
-    mus = []
-    for M in range(1, cap + 1):
-        R_k, _ = _lin_kk_solve(omega, Z, M, add_cap)
-        mus.append(schonleber_mu(R_k))
-    above = [m for m, mu_m in enumerate(mus, start=1) if mu_m >= c]
-    M = min((above[-1] + 1) if above else 1, cap)
-    R_k, Z_fit = _lin_kk_solve(omega, Z, M, add_cap)
+    if M is not None:
+        if isinstance(M, bool) or int(M) < 1:
+            raise ValueError(f"Lin-KK : M doit être un entier ≥ 1 (reçu {M}).")
+        M = int(M)
+    else:
+        cap = min(n, LIN_KK_MAX_M) if max_M is None else int(max_M)
+        if cap < 1:
+            raise ValueError(f"Lin-KK : max_M doit être ≥ 1 (reçu {max_M}).")
+        # Dernier franchissement de c (voir l'en-tête) : M* = 1 + max{M : µ(M) ≥ c}.
+        mus = []
+        for m in range(1, cap + 1):
+            R_k, _ = _lin_kk_solve(omega, Z, m, add_cap, add_inductance)
+            mus.append(schonleber_mu(R_k))
+        above = [m for m, mu_m in enumerate(mus, start=1) if mu_m >= c]
+        M = min((above[-1] + 1) if above else 1, cap)
+    R_k, Z_fit = _lin_kk_solve(omega, Z, M, add_cap, add_inductance)
     mu = schonleber_mu(R_k)
     met = bool(mu < c)
     return LinKKResult(
         M=M, mu=float(mu), Z_fit=Z_fit,
         res_re=Z.real - Z_fit.real, res_im=Z.imag - Z_fit.imag,
         mu_criterion_met=met,
+    )
+
+
+# ── Indicateurs Lin-KK (affichage, SANS verdict) ─────────────────────────────
+
+class KKIndicators(NamedTuple):
+    """Indicateurs Lin-KK d'un spectre, au format du script de référence — sans verdict.
+
+    Le script « NEW_Spyder_Bayesian_TRULY_COMPLETE_DRT_PFRT » affiche M, µ, et les résidus
+    RELATIFS à |Z| (en %) : RMS = √(mean(r_re² + r_im²)/2) et max = max(|r_re|, |r_im|). Il en
+    tirait un verdict « RMS < 1 % », qui n'est PAS repris : le verdict du dépôt reste
+    :func:`kk_verdict` (mesuré : un saut de 2 % sous 10 Hz laisse la RMS à 0,30 %, « conforme »
+    au seuil de 1 %, alors que :func:`kk_verdict` le déclare non conforme). Différence de calcul
+    restante avec le script : M est choisi au DERNIER franchissement de µ = c (voir l'en-tête),
+    le script s'arrêtait au premier — M y vaut typiquement 2 à 4 de moins, pour une RMS à 0,02 %
+    près sur les spectres de Randles de test.
+
+    Attributes:
+        M, mu, mu_criterion_met: voir :class:`LinKKResult`.
+        rms_pct, max_pct: RMS et maximum des résidus relatifs (%).
+        res_re_pct, res_im_pct: résidus (Z − Z_KK)/|Z| en %, par composante, dans l'ORDRE DES
+            FRÉQUENCES FOURNIES, convention PHYSIQUE (Im(Z) < 0 pour un RC).
+        add_capacitance, add_inductance: termes série du circuit de Voigt ajusté.
+    """
+
+    M: int
+    mu: float
+    mu_criterion_met: bool
+    rms_pct: float
+    max_pct: float
+    res_re_pct: np.ndarray
+    res_im_pct: np.ndarray
+    add_capacitance: bool
+    add_inductance: bool
+
+
+def kk_indicators(f: np.ndarray, Z: np.ndarray, *, add_cap: bool = True, add_inductance: bool = True,
+                  M: Optional[int] = None) -> KKIndicators:
+    """Indicateurs Lin-KK (M, µ, RMS %, max %) et résidus relatifs, fréquences en ordre quelconque.
+
+    Args:
+        f: fréquences (Hz), > 0, distinctes, ordre quelconque.
+        Z: impédance complexe PHYSIQUE (Im(Z) < 0 pour un RC), même ordre.
+        add_cap, add_inductance, M: voir :func:`lin_kk` (défaut : R0 + Voigt + C + L).
+
+    Raises:
+        ValueError: entrées invalides (voir :func:`lin_kk`).
+    """
+    f = np.asarray(f, dtype=float)
+    Z = np.asarray(Z, dtype=complex)
+    if f.shape != Z.shape:
+        raise ValueError("kk_indicators : f et Z de longueurs différentes.")
+    order = np.argsort(f)
+    inv = np.argsort(order)
+    lk = lin_kk(f[order], Z[order], add_cap=add_cap, add_inductance=add_inductance, M=M)
+    absz = np.abs(Z[order])
+    re = 100.0 * lk.res_re / absz
+    im = 100.0 * lk.res_im / absz
+    return KKIndicators(
+        M=lk.M, mu=lk.mu, mu_criterion_met=lk.mu_criterion_met,
+        rms_pct=float(np.sqrt(np.mean(re ** 2 + im ** 2) / 2.0)),
+        max_pct=float(np.max(np.abs(np.concatenate([re, im])))),
+        res_re_pct=re[inv], res_im_pct=im[inv], add_capacitance=bool(add_cap),
+        add_inductance=bool(add_inductance),
     )
 
 

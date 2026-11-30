@@ -59,6 +59,7 @@ from core.results import (
     WEIGHTING_PROPORTIONAL,
     AnalysisResults,
     DRTRecord,
+    kk_details_of,
     EISResults,
     Failure,
     FitRecord,
@@ -108,11 +109,13 @@ def _spectrum(item: dict) -> EISSpectrum:
 
 
 def _record(sp: EISSpectrum, key: str, payload: dict, replicate: Optional[int]) -> SpectrumRecord:
+    """Enregistrement d'un spectre, avec ses indicateurs Lin-KK (affichage, sans verdict)."""
+    f = np.asarray(sp.f, dtype=float).copy()
+    zre, zim = np.asarray(sp.Zre, dtype=float).copy(), np.asarray(sp.Zim, dtype=float).copy()
     return SpectrumRecord(key=key, group_key=payload["gkey"], channel_id=payload["channel_id"],
                           electrode=payload["electrode"], step=payload["step"], replicate=replicate,
-                          concentration=payload.get("concentration"),
-                          f=np.asarray(sp.f, dtype=float).copy(), Zre=np.asarray(sp.Zre, dtype=float).copy(),
-                          Zim=np.asarray(sp.Zim, dtype=float).copy())
+                          concentration=payload.get("concentration"), f=f, Zre=zre, Zim=zim,
+                          kk_details=kk_details_of(f, zre, zim))
 
 
 def _aggregate_dict(agg: dict) -> dict:

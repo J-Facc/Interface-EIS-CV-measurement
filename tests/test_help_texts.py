@@ -27,13 +27,24 @@ def test_every_table_column_has_an_explanation_and_a_unit():
 
 def test_how_to_read_menus_cover_the_required_points():
     """Chaque menu : ce que montre…, comment c'est calculé, comment lire, (surveiller), limites."""
-    for text in (H.PEAKS_HOW_TO_READ, H.REPRODUCIBILITY_HOW_TO_READ):
+    for text in (H.PEAKS_HOW_TO_READ, H.REPRODUCIBILITY_HOW_TO_READ, H.KK_HOW_TO_READ):
         assert text["title"].startswith("ℹ️")
         titles = [t for t, _ in text["sections"]]
         assert titles[0].startswith("Ce que montre") and "calcul" in titles[1]
-        assert any(t.startswith("Comment la lire") or t.startswith("Comment le lire") for t in titles)
+        assert any(t.startswith(("Comment la lire", "Comment le lire")) for t in titles)
         assert titles[-1] == "Limites"
         md = H.how_to_read_markdown(text)
         assert all(f"**{t}.**" in md for t in titles)
     rows = H.glossary_rows(H.PEAK_GLOSSARY)
     assert rows[0] == {"Colonne": "Peak", "Signification": H.PEAK_GLOSSARY["Peak"][0], "Unité": "—"}
+
+
+def test_kk_glossary_covers_the_kk_table_indicators():
+    from core.report_tables import kk_rows
+    from tests.v3_data import build_session
+
+    _e, _m, res = build_session()
+    cols = set(kk_rows(res)[0])
+    assert set(H.KK_GLOSSARY) <= cols
+    assert {"Verdict KK", "M", "µ", "RMS (%)", "max (%)"} == set(H.KK_GLOSSARY)
+
