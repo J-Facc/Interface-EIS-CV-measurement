@@ -1,4 +1,7 @@
-# Provenance — `drt/bayes_drt2/`
+# Provenance — `drt/bayes_drt2/` et `drt/third_party/`
+
+> §1 à §5 : bayes-drt2 (`drt/bayes_drt2/`, moteur `drt/engine_bayes.py`). **§6 : hybrid-drt et
+> mittag-leffler** (`drt/third_party/`, moteur `drt/engine_hybdrt.py`).
 
 Code tiers : **bayes-drt2** (Jake Huang, Colorado School of Mines), inversion hiérarchique
 bayésienne de spectres d'impédance (DRT/DDT). Copié tel quel depuis un clone git identifié,
@@ -307,3 +310,93 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+---
+
+## 6. `drt/third_party/` — hybrid-drt (`hybdrt`) et mittag-leffler (`mitlef`)
+
+Code tiers du moteur `drt/engine_hybdrt.py` (façade `drt/engine.py`, `fit.drt.engine: hybdrt`).
+Copié depuis deux clones git identifiés, sous les noms de paquets amont `hybdrt` et `mitlef` ;
+`drt/__init__.py` ajoute `drt/third_party` en tête de `sys.path` (le code tiers garde ses imports
+absolus, `from hybdrt…`, `import mitlef`). Le dossier n'a pas de `__init__.py` : sinon chaque module
+existerait aussi sous `drt.third_party.…` et serait chargé deux fois (`tests/test_architecture.py`).
+
+### 6.1 Origine
+
+| | hybrid-drt | mittag-leffler |
+|---|---|---|
+| **Dépôt** | https://github.com/jdhuang-csm/hybrid-drt | https://github.com/jdhuang-csm/mittag-leffler |
+| **Commit** | **`e01dba1bf5f02fa6b63c82169c0652a5a695344d`** (= `HEAD` de la branche par défaut, vérifié par `git ls-remote`) | **`6e875fa3e124d25420fd791e4e742d67599d94a7`** (idem) |
+| **Arbre du paquet** | `hybdrt/` = tree `09478e63afa90ab9d4feac17fe34ee74b45e1398` | `mitlef/` = tree `9fd0b6462e08fcdbb2db882a3093a3928000f94e` |
+| **Commit (auteur, date)** | Jake Huang, 2026-05-29 03:38:54 +0200 — « Update readme with corrected article links » | jdhuang-csm, 2023-01-22 12:45:53 −0700 — « Update README.md » |
+| **Version déclarée** | `0.1` (`setup.py`, `python_requires >= 3.11`, `numpy >= 2.0.0`) | `0.1` |
+| **Date du clone** | **2026-11-30** (dossier temporaire hors dépôt, `git archive HEAD hybdrt LICENSE`) | idem |
+| **Licence** | BSD 3-Clause, « Copyright (C) 2023, Jake Huang » — `drt/third_party/hybdrt/LICENSE` | BSD 3-Clause, « Copyright (c) 2017, Konrad Hinsen » — `drt/third_party/mitlef/LICENSE` |
+
+Citations demandées par l'auteur (README amont, section « Citing hybrid-drt ») : J. Huang,
+N. P. Sullivan, A. Zakutayev, R. O'Hayre, « How reliable is distribution of relaxation times (DRT)
+analysis? A dual regression-classification perspective on DRT estimation, interpretation, and
+accuracy », Electrochim. Acta 443 (2023) 141879 ; J. D. Huang, C. Meisel, N. P. Sullivan,
+A. Zakutayev, R. O'Hayre, « Rapid mapping of electrochemical processes in energy-conversion
+devices », Joule 8 (2024) 2049-2072, https://doi.org/10.1016/j.joule.2024.05.003.
+
+### 6.2 Contenu copié
+
+* `hybdrt/` : les **61** fichiers `.py` du commit, **sauf** `mapping/stan_utils.py` et les 9 modèles
+  `mapping/stan_models/*.stan` (non copiés, décision documentée) : `stan_utils.py` est le SEUL module
+  de hybrid-drt qui appelle CmdStan (`CmdStanModel(…)`), il n'est importé par aucun autre module
+  (`hybdrt/mapping/__init__.py` n'importe rien), et le copier contournerait le garde-fou
+  `tests/test_stan_compile.py` (aucun appel direct à `CmdStanModel`). `tests/test_architecture.py`
+  vérifie qu'il est absent et qu'aucun module copié n'importe `cmdstanpy`. Plus `LICENSE` (racine amont).
+* `mitlef/` : les 5 fichiers `.py` du commit (dont `test_ml.py`, non collecté : `pytest.ini`,
+  `testpaths = tests`) + `LICENSE`.
+* Vérification : `diff -rq` entre les clones et `drt/third_party/` ne montre que les fichiers
+  ci-dessus et le patch 1 (§6.3).
+
+### 6.3 Patch appliqué (un seul)
+
+**Patch 1 — `hybdrt/models/elements.py`, ligne 2189 : `re.search('\d', …)` → `re.search(r'\d', …)`.**
+Cosmétique : la chaîne non brute émet une `SyntaxWarning` (« invalid escape sequence '\d' ») à la
+compilation sous Python 3.12, et deviendra une erreur dans une version future de Python. La regex
+reconnue est identique. Blob amont `86f37d6d…` (sha256 `5a147ec41febea42…`) → ici `b887a0f8…`
+(sha256 `8438b0658d3a2797…`). C'est le seul fichier qui diffère de l'amont.
+
+**Non patché, géré dans `drt/engine_hybdrt.py`** :
+
+* hybrid-drt imprime sa progression sur la sortie standard (« Generating impedance integral
+  lookups… ») : capturée (`contextlib.redirect_stdout`), gardée dans
+  `drt_diagnostics['library_output']`.
+* L'itération QPHB ne signale sa non-convergence que par un avertissement (« Solution did not
+  converge within N iterations ») ; il est relu pour calculer `converged` (§6.4).
+
+### 6.4 Faisabilité et réglages mesurés (2026-11-30)
+
+Environnement : Python 3.12.3, versions de `requirements.txt` (numpy 2.5.3, scipy 1.18.1,
+pandas 3.0.6, matplotlib 3.11.2) + cvxopt 1.3.3, scikit-learn 1.9.1, scikit-image 0.26.0 (aucune
+rétrogradation par pip).
+
+* `from hybdrt.models import DRT` : OK, ~5 s, n'importe PAS `cmdstanpy` ; suite de tests amont
+  (`tests/`, 14 tests) : 14 réussis. Aucune API retirée de numpy/scipy/pandas rencontrée, aucun
+  `DeprecationWarning`/`FutureWarning` émis pendant `fit_eis`, `pfrt_fit_eis` et `dual_fit_eis`.
+* Durées (spectres synthétiques de 40 à 61 points) : `fit_eis` 0,25 à 0,4 s ; `predict_drt_ci`
+  0,03 s ; `pfrt_fit_eis` (11 facteurs) 0,3 s ; `dual_fit_eis` 0,4 s. Calcul dans des processus
+  `spawn` (cas Windows) : OK.
+* Exactitude : Rs + (R ∥ C), R = 1000 Ω, bruit 0,2 % → R_pol = 1004 Ω (+0,4 %) ; Randles de
+  `tests/synthetic_data.py` (R_pol attendu ≈ 1,3·Rct + 20 Ω) → −0,1 à +0,7 % sur 6 spectres ;
+  dual fit, Randles Rct = 3000 Ω → Q = 2, R = 3037 Ω et 873 Ω (vrais : 3000 et 900).
+* **`max_iter` (réglage `DEFAULT_MAX_ITER = 200`)** : avec le défaut amont (50), l'itération QPHB
+  ne converge pas sur **6 spectres de Randles sur 6** (Rct = 1500, 3000, 5200 Ω ; 2 graines ;
+  bruit 0,5 %) ; avec 200 et 1000, les 6 convergent, à durée égale (0,3 à 0,4 s) et R_pol inchangé
+  à 0,2 % près. 200 est donc fixé explicitement.
+* Limite connue (attendue d'une DRT régularisée) : sur des RC IDÉAUX (Debye, γ = Dirac), l'erreur
+  de reconstruction atteint 1,6 % (un RC) à 3,3 % (deux RC), et deux RC idéaux séparés de 3 décades
+  font apparaître un pic parasite entre les deux. À détailler dans `drt/VALIDATION_HYBDRT.md`.
+
+### 6.5 Mise à jour future
+
+Recloner au commit voulu, recopier par `git archive` (mêmes exclusions qu'au §6.2), réappliquer
+le patch 1 s'il est encore nécessaire (`python -W error` sur la compilation de tous les `.py`),
+mettre à jour §6.1 à §6.3, `HYBDRT_COMMIT` (`drt/engine_hybdrt.py`) et
+`THIRD_PARTY_LICENSES.md`, puis rejouer `tests/test_drt_fitresult_contract.py` et la validation
+de `drt/VALIDATION_HYBDRT.md`.
+

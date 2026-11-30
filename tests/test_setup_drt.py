@@ -600,7 +600,7 @@ def test_engine_does_not_pass_options_that_would_select_another_stan_model():
     passer l'un d'eux, d'autres modèles seraient utilisés SANS être précompilés : ce test
     échoue alors, avant qu'un utilisateur ne paie la compilation à son premier spectre."""
     pytest.importorskip("cvxopt")
-    from drt import engine
+    from drt import engine_bayes as engine
     from drt.bayes_drt2.inversion import Inverter
 
     defaults = inspect.signature(Inverter.fit).parameters

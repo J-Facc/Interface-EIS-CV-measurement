@@ -1,12 +1,14 @@
-# Extra DRT — dépendances du moteur de distribution des temps de relaxation.
+# Extra DRT — dépendances des DEUX moteurs de distribution des temps de relaxation
+# (façade drt/engine.py, choix par fit.drt.engine).
 #
-# Le paquet de calcul lui-même (bayes-drt2) est copié dans drt/bayes_drt2/
-# (clone identifié, voir drt/PROVENANCE.md, THIRD_PARTY_LICENSES.md) : rien à
-# installer pour le code, seulement ses dépendances runtime ci-dessous.
+# Les paquets de calcul eux-mêmes sont copiés dans le dépôt (clones identifiés, voir
+# drt/PROVENANCE.md, THIRD_PARTY_LICENSES.md) : bayes-drt2 dans drt/bayes_drt2/,
+# hybrid-drt et mittag-leffler dans drt/third_party/. Rien à installer pour le code,
+# seulement leurs dépendances runtime ci-dessous.
 #
 # Installer avec :  pip install -r requirements-drt.txt
 #
-# cvxopt    : dépendance de drt.bayes_drt2.inversion (importée au niveau module).
+# cvxopt    : dépendance de drt.bayes_drt2.inversion ET de hybrid-drt (importée au niveau module).
 # cmdstanpy : interface Python de CmdStan, requise par les DEUX modes DRT
 #             (fit mode='optimize' MAP et mode='sample' HMC — tous deux compilent
 #             un modèle Stan).
@@ -19,3 +21,8 @@
 # voir drt/engine.py (engine_available) et app.py.
 cvxopt==1.3.3
 cmdstanpy==1.3.0
+# hybrid-drt (moteur drt/engine_hybdrt.py, sans CmdStan) : dépendances déclarées par son
+# setup.py en plus de numpy/scipy/pandas/matplotlib/cvxopt. Versions avec lesquelles le
+# moteur a été vérifié (drt/PROVENANCE.md §6.4) ; roues cp312 Windows et Linux disponibles.
+scikit-learn==1.9.1
+scikit-image==0.26.0

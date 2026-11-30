@@ -35,15 +35,34 @@ S.init_state(st.session_state)   # crée les clés absentes, n'écrase rien
 # instantanément. Une installation lancée d'ici bloquerait l'interface sans délai maximal
 # et, hors ligne, serait retentée à chaque démarrage du process.
 
+def _configured_drt_engine() -> str:
+    """Moteur DRT de la configuration (``fit.drt.engine``) ; défaut du moteur si illisible."""
+    from drt import engine as drt_engine
+
+    try:
+        from core.config import load_config
+
+        return load_config().fit.drt.engine
+    except Exception:  # pragma: no cover - config invalide : signalée par les pages
+        return drt_engine.DEFAULT_ENGINE
+
+
 @st.cache_resource(show_spinner=False)
 def _drt_status() -> tuple:
-    """(prête, message) — une fois par process, sans effet de bord ni réseau."""
+    """(prête, message) — une fois par process, sans effet de bord ni réseau.
+
+    bayes_drt2 : extra Python ET CmdStan (ré-enregistré, jamais installé ici) ; hybdrt : extra
+    Python seulement (aucune toolchain).
+    """
     try:
         from drt import engine as drt_engine
 
-        ok, why = drt_engine.library_available()
+        engine = _configured_drt_engine()
+        ok, why = drt_engine.library_available(engine)
         if not ok:
             return False, f"Extra DRT non installé ({why})."
+        if engine == drt_engine.ENGINE_HYBDRT:
+            return True, "Moteur hybrid-drt prêt."
         from setup_drt_bayesien import ensure_drt_ready
 
         return ensure_drt_ready(allow_install=False)
@@ -62,6 +81,8 @@ def _drt_version_warning(_ready: bool):
     try:
         from drt import engine as drt_engine
 
+        if _configured_drt_engine() != drt_engine.ENGINE_BAYES:
+            return None                    # CmdStan ne sert qu'à bayes_drt2
         return drt_engine.cmdstan_version_info()[1]
     except Exception:  # pragma: no cover - dépend de l'environnement
         return None

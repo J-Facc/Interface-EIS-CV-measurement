@@ -68,6 +68,10 @@ class FitResult:
     # DRT (drt/engine.py) : réglages, diagnostics HMC (R-hat, ESS, divergences…),
     # alertes et notes — voir drt/diagnostics.py.
     drt_diagnostics: Optional[dict] = None
+    # DRT : résultats ENRICHIS, JSON-sérialisables (moteur et réglages ; selon les options :
+    # table des pics, PFRT, dual fit…). Dict libre plutôt que des champs dédiés, pour que la
+    # dataclass ne grossisse pas à chaque analyse ajoutée. None pour le fit Orazem.
+    drt_extras: Optional[dict] = None
     # Fit Orazem (fits/orazem_fit.py) : méthode, conditionnement de la jacobienne,
     # identifiabilité, départs multiples, bornes actives — voir fit_spectrum().
     fit_diagnostics: Optional[dict] = None

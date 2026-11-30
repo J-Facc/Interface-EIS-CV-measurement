@@ -153,7 +153,8 @@ def circuit_fit_from_config(config: Optional[dict]) -> CircuitFit:
     return build_circuit_fit(c["expression"], params, c.get("target_param"))
 
 
-#: Clés de ``fit.drt`` transmises telles quelles à ``drt.engine.fit_drt`` (hors enabled/mode).
+#: Clés de ``fit.drt`` transmises telles quelles à ``drt.engine.fit_drt`` pour bayes_drt2
+#: (hors enabled/mode) ; celles de hybdrt sont lues dans le sous-bloc ``fit.drt.hybdrt``.
 _DRT_ENGINE_KEYS = ("nonneg", "init_from_ridge", "random_seed", "chains", "warmup", "samples",
                     "adapt_delta", "max_iter")
 
@@ -162,21 +163,36 @@ def _drt_request(config: Optional[dict], run_drt: Optional[bool],
                  mode: Optional[str]) -> Optional[dict]:
     """Arguments de ``drt.engine.fit_drt`` demandés, ou None si la DRT est désactivée.
 
+    Toujours ``engine`` (``fit.drt.engine``, défaut ``drt.engine.DEFAULT_ENGINE``) ; puis les
+    réglages de CE moteur : pour bayes_drt2, ``mode`` (``mode`` en argument, sinon la config)
+    et les clés à plat de ``fit.drt`` ; pour hybdrt, le sous-bloc ``fit.drt.hybdrt`` (``mode``
+    est alors sans objet et ignoré).
+
     Raises:
-        InvalidAnalysisInput: mode DRT inconnu.
+        InvalidAnalysisInput: moteur ou réglage DRT invalide.
     """
     dcfg = (((config or {}).get("fit") or {}).get("drt") or {})
     enabled = bool(dcfg.get("enabled", True)) if run_drt is None else bool(run_drt)
     if not enabled:
         return None
-    kwargs = {"mode": mode or dcfg.get("mode") or drt_engine.DEFAULT_MODE}
-    # Réglages d'inversion configurés (les clés absentes gardent le défaut du moteur).
-    kwargs.update({k: dcfg[k] for k in _DRT_ENGINE_KEYS if dcfg.get(k) is not None})
+    engine = dcfg.get("engine") or drt_engine.DEFAULT_ENGINE
+    if engine == drt_engine.ENGINE_HYBDRT:
+        hcfg = dcfg.get("hybdrt") or {}
+        settings = {k: hcfg[k] for k in drt_engine.ENGINE_KEYS[engine] if hcfg.get(k) is not None}
+    else:
+        settings = {"mode": mode or dcfg.get("mode") or drt_engine.DEFAULT_MODE}
+        # Réglages d'inversion configurés (les clés absentes gardent le défaut du moteur).
+        settings.update({k: dcfg[k] for k in _DRT_ENGINE_KEYS if dcfg.get(k) is not None})
     try:
-        drt_engine.DRTSettings(**kwargs)
+        drt_engine.settings_for(engine, **settings)
     except ValueError as exc:
         raise InvalidAnalysisInput(f"Réglages DRT invalides : {exc}") from exc
-    return kwargs
+    return {"engine": engine, **settings}
+
+
+def drt_mode_of(drt_kwargs: dict) -> str:
+    """Mode DRT réellement exécuté pour ces arguments (``optimize``, ``sample`` ou ``qphb``)."""
+    return drt_engine.drt_mode_of(drt_kwargs.get("engine"), drt_kwargs.get("mode"))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -438,9 +454,9 @@ def run_pipeline(
 
     session = EISSession(created_at=datetime.now(), config=config, circuit=circuit_fit.to_dict())
     if drt_kwargs is not None:
-        ok, why = drt_engine.engine_available()
+        ok, why = drt_engine.engine_available(drt_kwargs["engine"])
         if ok:
-            session.drt_mode = drt_kwargs["mode"]
+            session.drt_mode = drt_mode_of(drt_kwargs)
         else:
             session.messages.append(
                 f"DRT non calculée : moteur indisponible — {why}. Installez l'extra DRT "

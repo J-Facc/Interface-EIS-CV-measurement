@@ -175,3 +175,34 @@ def test_full_run_in_processes_with_drt_and_recompute(setup):
     assert res.eis.spectra["EIS_C1_E1_probe_r1"].drt is not before["EIS_C1_E1_probe_r1"]
     assert all(res.eis.spectra[k].drt is before[k] for k in before if k != "EIS_C1_E1_probe_r1")
     assert np.allclose(res.eis.spectra["EIS_C1_E1_probe_r1"].drt.gamma, before["EIS_C1_E1_probe_r1"].gamma)
+
+
+# ── DRT réelle par hybrid-drt (sautée sans l'extra requirements-drt.txt) ──────
+
+def _hybdrt_config(**drt):
+    cfg = make_config(enabled=True, **drt)
+    cfg["fit"]["drt"]["engine"] = "hybdrt"
+    return cfg
+
+
+def test_full_run_in_processes_with_the_hybdrt_engine(setup):
+    import drt.engine as eng
+    ok, why = eng.engine_available("hybdrt")
+    if not ok:
+        pytest.skip(f"hybrid-drt indisponible : {why}")
+    exp, ms = setup
+    run = AnalysisRun(exp, ms, _hybdrt_config(mode="sample"), executor_kind="process", max_workers=2)
+    assert run.wait(timeout=600)
+    res = run.results
+    assert res.eis.drt_mode == "qphb"                    # le mode bayes_drt2 configuré est sans objet
+    for sp in res.eis.spectra.values():
+        assert sp.drt is not None and sp.drt.peak.ok, (sp.key, sp.drt_error)
+        assert sp.drt.mode == "qphb" and sp.drt.converged and sp.drt.gamma_lo is not None
+    assert res.eis.spectra["EIS_C1_E1_probe_mean"].drt.rct_main == pytest.approx(3000, rel=0.10)
+    # Recalcul d'UN spectre (pas de mode à choisir) : seul lui change, résultat identique (déterministe).
+    before = {k: s.drt for k, s in res.eis.spectra.items()}
+    rr = DRTRecomputeRun(res, ["EIS_C1_E1_probe_r1"], _hybdrt_config(), None, executor_kind="sync")
+    assert rr.wait(timeout=300) and rr.errors() == {}
+    assert res.eis.spectra["EIS_C1_E1_probe_r1"].drt is not before["EIS_C1_E1_probe_r1"]
+    assert all(res.eis.spectra[k].drt is before[k] for k in before if k != "EIS_C1_E1_probe_r1")
+    assert np.allclose(res.eis.spectra["EIS_C1_E1_probe_r1"].drt.gamma, before["EIS_C1_E1_probe_r1"].gamma)

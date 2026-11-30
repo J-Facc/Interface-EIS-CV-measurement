@@ -37,3 +37,6 @@ launcher.log
 
 # Données utilisateur persistantes (biomarqueurs…) — v3, à côté de launch.bat :
 user_data/
+
+# Scripts scientifiques de référence (chemins personnels) : jamais committés.
+reference_scripts/

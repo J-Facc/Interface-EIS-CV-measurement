@@ -95,4 +95,40 @@ def test_configured_drt_settings_reach_fit_drt(monkeypatch):
     cfg = config_to_dict(AppSettings.model_validate({"fit": {"drt": {"chains": 2, "warmup": 100}}}))
     kw = _drt_request(cfg, None, None)
     assert kw["chains"] == 2 and kw["warmup"] == 100 and kw["mode"] == "optimize"
-    assert _drt_request({"fit": {"drt": {"mode": "optimize"}}}, None, None) == {"mode": "optimize"}
+    assert _drt_request({"fit": {"drt": {"mode": "optimize"}}}, None, None) == {"engine": "bayes_drt2",
+                                                                               "mode": "optimize"}
+
+
+def test_the_drt_engine_is_validated_and_bayes_drt2_stays_the_default():
+    import drt.engine as eng
+    from core.config import DRT_ENGINES
+
+    assert DRT_ENGINES == eng.ENGINES
+    assert config_to_dict(load_config())["fit"]["drt"]["engine"] == eng.DEFAULT_ENGINE == "bayes_drt2"
+    assert config_to_dict(AppSettings())["fit"]["drt"]["engine"] == "bayes_drt2"
+    assert AppSettings.model_validate({"fit": {"drt": {"engine": "hybdrt"}}}).fit.drt.engine == "hybdrt"
+    with pytest.raises(ValidationError, match="engine"):
+        AppSettings.model_validate({"fit": {"drt": {"engine": "pyDRTtools"}}})
+
+
+def test_hybdrt_settings_match_the_engine_defaults_and_reject_unknown_keys():
+    import drt.engine_hybdrt as hyb
+
+    expected = {"nonneg": hyb.DEFAULT_NONNEG, "max_iter": hyb.DEFAULT_MAX_ITER, "n_tau": hyb.DEFAULT_N_TAU,
+                "extend_decades": hyb.DEFAULT_EXTEND_DECADES}
+    for drt in (config_to_dict(load_config())["fit"]["drt"], config_to_dict(AppSettings())["fit"]["drt"]):
+        assert drt["hybdrt"] == expected
+    with pytest.raises(ValidationError, match="chains"):
+        AppSettings.model_validate({"fit": {"drt": {"hybdrt": {"chains": 4}}}})   # réglage bayes_drt2
+
+
+def test_hybdrt_request_carries_only_hybdrt_settings():
+    """Moteur hybdrt : le mode (bayes_drt2) est ignoré, le sous-bloc hybdrt est transmis."""
+    from core.pipeline import _drt_request, drt_mode_of
+
+    cfg = config_to_dict(AppSettings.model_validate(
+        {"fit": {"drt": {"engine": "hybdrt", "mode": "sample", "hybdrt": {"max_iter": 300}}}}))
+    kw = _drt_request(cfg, None, "sample")
+    assert kw == {"engine": "hybdrt", "nonneg": True, "max_iter": 300, "n_tau": 2000, "extend_decades": 1.0}
+    assert drt_mode_of(kw) == "qphb"
+    assert drt_mode_of(_drt_request(config_to_dict(AppSettings()), None, "sample")) == "sample"
