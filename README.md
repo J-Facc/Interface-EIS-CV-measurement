@@ -48,7 +48,7 @@ Fermez la fenêtre noire pour arrêter l'application. Le journal du lanceur est 
 python3.12 -m venv .venv
 source .venv/bin/activate              # Windows : .venv\Scripts\activate
 pip install -r requirements-dev.txt    # exécution + pytest
-pip install -r requirements-drt.txt    # facultatif : DRT (cvxopt, cmdstanpy)
+pip install -r requirements-drt.txt    # facultatif : DRT (cvxopt, cmdstanpy, scikit-learn, scikit-image)
 python setup_drt_bayesien.py --ensure  # facultatif : CmdStan + modèles Stan (idempotent)
 streamlit run app.py
 ```
@@ -57,7 +57,7 @@ Sans l'extra DRT, l'application fonctionne : l'analyse par circuit reste complè
 l'onglet DRT l'indique. L'application elle-même n'installe jamais rien ; l'installation est
 l'affaire de `launch.bat` ou de `setup_drt_bayesien.py`.
 
-## Utilisation (v3)
+## Utilisation (v4)
 
 Cinq pages, dans l'ordre :
 
@@ -65,7 +65,7 @@ Cinq pages, dans l'ordre :
    `launch.bat` : ils survivent aux mises à jour), canaux (1 canal = 2 électrodes), biomarqueur et
    concentrations de chaque canal. Le mode est **déduit** : 1 concentration → « une concentration
    par canal », plusieurs → « plusieurs concentrations sur un canal ». On peut aussi y **charger une
-   archive** `.zip` (v3 : tout est restauré sans recalcul ; v2 : configuration et fichiers bruts).
+   archive** `.zip` (v4 et v3 : tout est restauré sans recalcul ; v2 : configuration et fichiers bruts).
 2. **Import & nettoyage** — **un dossier par canal**, tel qu'il sort du poste de mesure. Fichiers
    EC-Lab `<libre>_<NN>_<CV|PEIS>_C<nn>.mpr` (fin fixe : réplicat, technique, voie de l'instrument) ;
    la partie libre contient l'électrode (`w3`) et `bare`, `probe` ou la concentration (`10-18` =
@@ -82,7 +82,10 @@ Cinq pages, dans l'ordre :
    concentrations (page Analyse). Aucun fit ni DRT.
 4. **Analyse** — « Lancer l'analyse » : fits Randles (Orazem) et DRT de tous les spectres **en
    arrière-plan** (processus parallèles), puis onglets **DRT · Rct (fit Randles) · Étalonnage EIS ·
-   CV · Étalonnage CV**.
+   CV · Étalonnage CV**. L'onglet DRT a neuf sous-onglets — Distribution γ(τ), Pics, PFRT,
+   Dual fit, Ajustements, Validité KK, Réplicats, Comparaison des étapes, Suivi des processus —,
+   chaque graphique avec son aide « ℹ️ Comment lire ce graphique » et son CSV. PFRT, dual fit et
+   contre-vérification sont des calculs optionnels, lancés à la demande (moyennes par défaut).
 5. **Export** — archive `.zip` rechargeable, rapport **PDF** (A4) et rapport **HTML** interactif.
 
 ## Format des fichiers d'entrée
@@ -100,7 +103,7 @@ Pour CHAQUE groupe de réplicats (canal, électrode, étape), dans cet ordre :
 |-------|--------|--------------------|
 | 1. Measurement model + Kramers-Kronig | `core/measurement_model.py` | structure d'erreur σ(ω) et verdict KK, sur les réplicats **bruts**, avant tout fit ([docs/MEASUREMENT_MODEL.md](docs/MEASUREMENT_MODEL.md)) |
 | 2. Fit Orazem du circuit utilisateur | `fits/orazem_fit.py`, `circuit/` | CNLS pondéré 1/σ² de **chaque réplicat** et de la **moyenne** (σ/√n) ; paramètre cible agrégé : incertitude intra-fit vs variabilité inter-réplicats ([docs/CIRCUIT_UTILISATEUR.md](docs/CIRCUIT_UTILISATEUR.md)) |
-| 3. DRT bayésienne | `drt/engine.py` (clone identifié de [bayes-drt2](https://github.com/jdhuang-csm/bayes-drt2), `drt/PROVENANCE.md`) | γ(τ) de **chaque réplicat** et de la **moyenne** ; Rct = arc de transfert (pic pénultième, convention Bissessur) ; mode `optimize` (MAP, ~1 s) ou `sample` (HMC, R̂/divergences/ESS + intervalles, 2 à 5 min par spectre) |
+| 3. DRT | `drt/engine.py` (façade) : **bayes_drt2** par défaut (clone identifié de [bayes-drt2](https://github.com/jdhuang-csm/bayes-drt2)) ou **hybrid-drt** (`fit.drt.engine: hybdrt`, [hybrid-drt](https://github.com/jdhuang-csm/hybrid-drt), sans CmdStan) — `drt/PROVENANCE.md` | γ(τ) de **chaque réplicat** et de la **moyenne** ; Rct = arc de transfert (pic pénultième, convention Bissessur) ; mode `optimize` (MAP, ~1 s) ou `sample` (HMC, R̂/divergences/ESS + intervalles, 2 à 5 min par spectre) |
 
 Un groupe dont la structure d'erreur n'est pas caractérisable (moins de 3 réplicats…) est
 quand même ajusté, en **repli** signalé : pondération proportionnelle σ = 1 %·|Z|, verdict KK
@@ -108,7 +111,10 @@ quand même ajusté, en **repli** signalé : pondération proportionnelle σ = 1
 
 **Rct par DRT** = aire du pic **principal** de γ(τ) (le plus haut dans la fenêtre
 `fit.drt.tau_window`, défaut [1e-5 ; 1e-1] s), intégrée entre les minima qui l'encadrent
-(`core/drt_peak.py`) ; le Rct « pic pénultième » du moteur reste affiché en contrôle.
+(`core/drt_peak.py`) ; le Rct « pic pénultième » du moteur reste affiché en contrôle. Tous les
+pics sont aussi tabulés (`core/drt_peaks.py` : limites, aire, fit RC, reproductibilité entre
+réplicats), et les processus du dual fit peuvent être suivis d'une étape à l'autre en
+**familles** (`core/process_families.py`), chacune avec son étalonnage.
 
 **Étalonnages** (`core/calibration.py`) : chaque réplicat est normalisé par la moyenne « probe »
 de **son** électrode — EIS : log10(Rct/Rct_probe) (Rct par DRT ou par le fit), CV :
@@ -137,11 +143,13 @@ python -m pytest tests/ -v                # ajouter -m "not slow" pour exclure l
 
 | Document | Contenu |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | architecture v3 : arborescence, modèle de données, flux, archive, lanceur |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | architecture v4 : arborescence, modèle de données, flux, moteurs DRT, archive, lanceur |
 | [docs/REFERENCE_MAINTENANCE.html](docs/REFERENCE_MAINTENANCE.html) | aide-mémoire de maintenance : où modifier quoi, réglages, tests, pannes fréquentes |
 | [docs/MEASUREMENT_MODEL.md](docs/MEASUREMENT_MODEL.md) | measurement model, structure d'erreur d'Orazem, Kramers-Kronig, fit |
 | [docs/CIRCUIT_UTILISATEUR.md](docs/CIRCUIT_UTILISATEUR.md) | écrire son propre circuit équivalent |
 | [docs/DRT_BAYESIENNE.md](docs/DRT_BAYESIENNE.md) | DRT, HMC/NUTS, lecture des intervalles de crédibilité |
 | [drt/PROVENANCE.md](drt/PROVENANCE.md), [drt/VALIDATION_REGLAGES.md](drt/VALIDATION_REGLAGES.md) | origine du code DRT, validation des réglages |
+| [drt/VALIDATION_HYBDRT.md](drt/VALIDATION_HYBDRT.md) | moteur hybrid-drt comparé à bayes_drt2 ; comparaison sur vos données (`tools/compare_engines.py`) |
+| [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | licences du code vendu (bayes-drt2, hybrid-drt, mitlef) |
 
 Les anciens rapports d'audit sont dans l'historique git : `git show 60371c7:AUDIT.md`.

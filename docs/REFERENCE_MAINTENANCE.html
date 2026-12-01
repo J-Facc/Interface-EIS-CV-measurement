@@ -47,7 +47,7 @@ th { background: var(--surface); }
 </head>
 <body>
 <main>
-<h1>EIS Analyzer v3 — référence de maintenance</h1>
+<h1>EIS Analyzer v4 — référence de maintenance</h1>
 <p class="lead">Aide-mémoire pour faire évoluer l'application sans casser ses invariants. Le détail est dans
 <code>docs/ARCHITECTURE.md</code> ; le code fait foi.</p>
 
@@ -79,6 +79,11 @@ th { background: var(--surface); }
 <tr><td>le nettoyage CV (colonnes, cycle)</td><td><code>core/cv_loader.py::load_cv_measurement</code>, <code>core/robust_loader.py</code></td><td>ordre chronologique, jamais trié par E</td></tr>
 <tr><td>le fit du circuit, la pondération</td><td><code>fits/orazem_fit.py</code>, <code>core/pipeline.py</code>, repli dans <code>core/analysis.py::_fallback</code></td><td>≥ 3 réplicats pour la structure d'erreur</td></tr>
 <tr><td>l'extraction de Rct par DRT</td><td><code>core/drt_peak.py</code>, <code>fit.drt.tau_window</code></td><td>le moteur <code>drt/</code> n'est pas modifié</td></tr>
+<tr><td>le moteur DRT (choix, réglages)</td><td><code>drt/engine.py</code> (façade), <code>drt/engine_bayes.py</code>, <code>drt/engine_hybdrt.py</code>, <code>fit.drt.engine</code>, <code>fit.drt.hybdrt</code></td><td>même contrat <code>FitResult</code> (<code>tests/test_drt_fitresult_contract.py</code>) ; le code vendu de <code>drt/third_party/</code> n'est pas modifié (patch unique : <code>drt/PROVENANCE.md</code> §6)</td></tr>
+<tr><td>la détection et les limites des pics</td><td><code>core/drt_peaks.py</code>, <code>fit.drt.peaks</code></td><td>la somme des aires et R_pol hors pics doivent rester cohérentes (tests)</td></tr>
+<tr><td>PFRT, dual fit, contre-vérification</td><td><code>core/drt_optional.py</code>, <code>core/analysis.py::DRTExtrasRun</code>, <code>fit.drt.pfrt</code>, <code>fit.drt.dual_fit</code></td><td>échec isolé par spectre et par calcul</td></tr>
+<tr><td>les familles de processus, leur étalonnage</td><td><code>core/process_families.py</code>, <code>core/calibration.py::family_calibration</code>, <code>fit.drt.families</code></td><td>familles manuelles quand le dual fit découpe un arc</td></tr>
+<tr><td>un sous-onglet DRT, une aide « Comment lire »</td><td><code>ui/drt_tabs.py</code>, <code>ui/help_texts.py</code>, <code>core/drt_views.py</code></td><td>chaque figure : expander d'aide + CSV (<code>tests/test_help_texts.py</code>)</td></tr>
 <tr><td>le pic CV, ΔI/I</td><td><code>core/cv.py</code>, <code>cv.peak_window_V</code></td><td>normalisation par la moyenne probe de l'électrode</td></tr>
 <tr><td>les étalonnages</td><td><code>core/calibration.py</code></td><td>source unique (UI, archive, PDF, HTML)</td></tr>
 <tr><td>une colonne de tableau</td><td><code>core/report_tables.py</code></td><td>lu par l'UI, l'archive et les rapports</td></tr>
@@ -90,7 +95,7 @@ th { background: var(--surface); }
 <h2 id="regles">Règles d'architecture (vérifiées par les tests)</h2>
 <ul>
 <li><code>core/</code>, <code>fits/</code>, <code>drt/</code>, <code>circuit/</code> : aucun import Streamlit.
-<code>fits/</code>, <code>drt/</code>, <code>circuit/</code> n'importent jamais <code>core</code> (<code>tests/test_architecture.py</code>).</li>
+<code>fits/</code>, <code>drt/</code>, <code>circuit/</code> n'importent jamais <code>core</code> ; <code>drt</code> n'importe de <code>fits</code> que <code>fits.result</code> (<code>tests/test_architecture.py</code>, <code>drt/third_party/</code> exclu).</li>
 <li><code>plotting/</code> reçoit des données ; <code>ui/</code> n'implémente pas de physique ; la page Visualisation
 n'importe ni fit ni DRT (<code>tests/test_ui_pages.py</code>).</li>
 <li>Un <code>__init__.py</code> dans chaque paquet, y compris un nouveau dossier.</li>
@@ -107,6 +112,10 @@ mise à jour (ligne <code>for %%F in (app.py …)</code>) ; sans lui, plus aucun
 <tr><td><code>fit.circuit</code></td><td>Randles d'Orazem, 8 paramètres</td><td>circuit proposé (modifiable dans la page Analyse)</td></tr>
 <tr><td><code>fit.error_structure.min_replicates</code></td><td>3</td><td>en dessous : repli σ = 1 %·|Z|, signalé</td></tr>
 <tr><td><code>fit.n_freqs_parasites</code>, <code>tol_parasites</code></td><td>[50, 100] Hz, ±3 Hz</td><td>fréquences retirées au nettoyage</td></tr>
+<tr><td><code>fit.drt.engine</code></td><td>bayes_drt2</td><td><code>hybdrt</code> = hybrid-drt (sans CmdStan) ; bascule après <code>drt/VALIDATION_HYBDRT.md</code> §5</td></tr>
+<tr><td><code>fit.drt.peaks.method</code></td><td>auto</td><td><code>maxima</code> si la courbure découpe des arcs dispersés (CPE)</td></tr>
+<tr><td><code>fit.drt.pfrt</code>, <code>fit.drt.dual_fit</code></td><td>11 facteurs 0,1 → 10 ; critère <code>bic</code></td><td>calculs optionnels lancés à la demande depuis l'onglet DRT (moyennes par défaut)</td></tr>
+<tr><td><code>fit.drt.families</code></td><td><code>tol_dec</code> 0,25 décade, pas de familles manuelles</td><td>appariement des processus entre étapes</td></tr>
 <tr><td><code>fit.drt.mode</code></td><td>optimize</td><td><code>sample</code> = HMC, 2 à 5 min par spectre</td></tr>
 <tr><td><code>fit.drt.tau_window</code></td><td>[1e-5, 1e-1] s</td><td>fenêtre du pic principal (τ_ct ≈ Rct·Qdl) — à calibrer</td></tr>
 <tr><td><code>cv.peak_window_V</code></td><td>[0.0, 0.25] V</td><td>fenêtre du pic anodique (balayages ±0,2 V)</td></tr>
@@ -124,23 +133,25 @@ Measurement {channel_id, electrode, step, replicate, kind, source_filename, data
 AnalysisResults → EISResults {groups, spectra} · cv · failures
   clés : groupe C1_E2_probe ; spectre EIS_C1_E2_probe_r1 / EIS_C1_E2_probe_mean</pre>
 
-<h2 id="archive">Archive .zip (schéma v3)</h2>
+<h2 id="archive">Archive .zip (schéma v4, v3 lisible)</h2>
 <p><code>manifest.json</code> (version de schéma, expérience, assignation, config, SHA-256 de chaque fichier)
 + <code>data/</code> (données nettoyées) + <code>results/</code> (JSON + CSV). Les nombres sont écrits avec
 <code>repr</code> : l'aller-retour est exact. Toute évolution du format :</p>
 <ol>
 <li>incrémenter <code>ARCHIVE_SCHEMA_VERSION</code> (<code>core/version.py</code>) ;</li>
 <li>garder la lecture de l'ancienne version (ou refuser avec un message clair) ;</li>
-<li>étendre <code>tests/test_archive_v3.py</code> (aller-retour exact, aucun appel aux fits).</li>
+<li>étendre <code>tests/test_archive_v4.py</code> (aller-retour exact, aucun appel aux fits ; l'archive v3 réelle <code>tests/data/archive_v3_from_main.zip</code> doit rester lisible).</li>
 </ol>
 <p>Archives v2 (<code>experiment.yaml</code>) : <code>core/legacy_import.py</code> (configuration + fichiers bruts).</p>
 
 <h2 id="tests">Tests et vérifications</h2>
 <pre>python -m pytest tests/ -m "not slow"     # suite rapide
 python -m pytest tests/ -v                # tout, HMC compris (CmdStan requis)
-python -m compileall app.py setup_drt_bayesien.py core fits drt circuit plotting exports ui tests
+python -m compileall app.py setup_drt_bayesien.py core fits drt circuit plotting exports ui tools tests
 EIS_USER_DATA_DIR=/tmp/ud streamlit run app.py   # essai manuel sans toucher vos biomarqueurs</pre>
-<p>Les tests DRT réels sont sautés sans CmdStan ; le job CI <code>drt</code> les exécute.</p>
+<p>Les tests DRT réels sont sautés sans CmdStan (bayes_drt2) ou sans l'extra <code>requirements-drt.txt</code> (hybrid-drt), avec la raison ; le job CI <code>drt</code> les exécute.</p>
+<pre>python -m tools.run_hybdrt_study --report drt/validation/results_hybdrt.jsonl   # rapport de validation hybdrt
+python -m tools.compare_engines --out comparaison --files "…/*PEIS*.txt"        # hybdrt vs bayes_drt2 sur vos fichiers</pre>
 
 <h2 id="recettes">Recettes</h2>
 <h3>Ajouter une page</h3>
@@ -164,6 +175,8 @@ EIS_USER_DATA_DIR=/tmp/ud streamlit run app.py   # essai manuel sans toucher vos
 <tr><td>Analyse bloquée à 0, processus qui ne démarrent pas</td><td>module principal sans garde <code>if __name__ == "__main__"</code> (script maison)</td><td>lancer par <code>python -m streamlit run app.py</code> (launch.bat le fait)</td></tr>
 <tr><td>« DRT non calculée : moteur indisponible »</td><td>extra DRT ou CmdStan absent</td><td>relancer <code>launch.bat</code> ou <code>python setup_drt_bayesien.py --ensure</code></td></tr>
 <tr><td>Groupe en repli 🟠</td><td>&lt; 3 réplicats ou structure d'erreur non caractérisable</td><td>normal ; fournir 3 réplicats pour un fit Orazem pondéré</td></tr>
+<tr><td>PFRT / dual fit : « hybrid-drt indisponible »</td><td>extra <code>requirements-drt.txt</code> incomplet (scikit-learn, scikit-image)</td><td>relancer <code>launch.bat</code> ou <code>pip install -r requirements-drt.txt</code></td></tr>
+<tr><td>Deux familles F1/F2 pour un seul arc</td><td>le dual fit découpe un arc dispersé (CPE)</td><td>familles manuelles (<code>fit.drt.families.manual</code>)</td></tr>
 <tr><td>« Aucun pic … dans la fenêtre τ »</td><td><code>fit.drt.tau_window</code> mal placée</td><td>ajuster la fenêtre (onglet DRT : fenêtre grisée sur la figure)</td></tr>
 <tr><td>CV : « aucun point de la branche anodique »</td><td><code>cv.peak_window_V</code> hors balayage</td><td>ajuster la fenêtre</td></tr>
 <tr><td>Archive refusée (somme de contrôle)</td><td>fichier modifié après export</td><td>ré-exporter depuis l'application</td></tr>

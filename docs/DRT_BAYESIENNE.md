@@ -115,7 +115,7 @@ résultat tel quel (changer de graine ou refaire avec plus de tirages) ; une ale
 du centre (R̂ et divergences restent bons) → relancer avec plus de tirages. Le mode `optimize`
 n'a aucun de ces diagnostics : c'est un aperçu, pas un résultat à publier.
 
-## 6. Réglages (constantes de `drt/engine.py`)
+## 6. Réglages (constantes de `drt/engine_bayes.py`)
 
 | Réglage | Valeur | Raison (détail et mesures : `VALIDATION_REGLAGES.md`) |
 |---|---|---|
@@ -142,3 +142,32 @@ flottante) : voir `VALIDATION_REGLAGES.md` §7 pour les deux cas du test lent qu
   avec le réglage retenu).
 * Coût : plusieurs minutes par spectre en HMC ; l'analyse d'ensemble utilise donc `optimize` par
   défaut et le HMC se lance à la demande.
+
+## 8. Second moteur : hybrid-drt (v4)
+
+`fit.drt.engine: hybdrt` remplace bayes_drt2 par **hybrid-drt** (J. Huang et al., code vendu dans
+`drt/third_party/hybdrt`, `drt/PROVENANCE.md` §6). Il ne demande pas CmdStan : ajustement QPHB
+(quasi-Programme quadratique hiérarchique bayésien, ~0,3 s par spectre) avec une **bande de
+crédibilité** approchée, sans tirage MCMC (donc ni R̂ ni ESS : les diagnostics HMC du §5 ne
+s'appliquent pas, seule la convergence et la reconstruction sont vérifiées). Mêmes sorties que
+bayes_drt2 : γ(τ), Rp, Rct moteur, Rct_DRT (pic principal).
+
+Il ouvre aussi les calculs optionnels de l'onglet DRT :
+
+* **PFRT** — probabilité de chaque pic, sur un ensemble de forces de régularisation : un pic à
+  forte probabilité est robuste, un pic à faible probabilité peut être un artefact ;
+* **dual fit** — décomposition en un petit nombre de processus discrets (éléments
+  Havriliak–Negami), le nombre étant choisi par **facteurs de Bayes** (BIC par défaut) ;
+* **contre-vérification** — la même DRT par l'autre moteur, pour comparer les pics.
+
+Le moteur par défaut reste bayes_drt2 tant que la comparaison sur données réelles n'est pas faite
+(`drt/VALIDATION_HYBDRT.md` §5, `python -m tools.compare_engines`). Sur la matrice synthétique,
+hybdrt est aussi exact pour R_pol et Rct_DRT, mais sa colonne « Rct moteur » est plus biaisée
+(+3,6 à +8,5 % sur les Randles).
+
+**Familles de processus — recommandation.** Sur un Randles avec CPE, le dual fit découpe souvent
+l'arc de transfert de charge en deux processus voisins : l'appariement automatique crée alors
+deux familles (F1, F2) pour un seul processus physique. Avant d'étalonner sur une famille,
+vérifier dans « Suivi des processus » qu'elle correspond à un processus physique ; sinon, définir
+les familles à la main (`fit.drt.families.manual`, intervalles de τ) — sur le jeu de test,
+cela redonne l'étalonnage exact (0,097 / 0,177 / 0,238 contre 0,097 / 0,176 / 0,243 en théorie).
