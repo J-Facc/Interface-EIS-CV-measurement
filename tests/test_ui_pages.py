@@ -251,6 +251,13 @@ def test_archive_reload_shows_results_without_recomputing(monkeypatch):
     assert sum(b.label.startswith("⬇️ Télécharger les données") for b in at.get("download_button")) >= 7
     assert any("Lancer : PFRT" in b.label for b in at.button) and any("Lancer : Dual fit" in b.label for b in at.button)
     assert any("Guide de lecture de la DRT" in e.label for e in at.expander)
+    # Comparaison des étapes (sans dual fit : pics marqués) et suivi des processus (bouton de lancement).
+    assert any("Lancer le dual fit des moyennes" in b.label for b in at.button)
+    assert any(c.value.startswith("Familles automatiques") for c in at.caption)
+    # Étalonnage par famille : sans dual fit, explication et aucune exception.
+    at.radio(key="cal_eis_source").set_value("family").run()
+    assert not at.exception
+    assert any("Dual fit" in c.value for c in at.caption)
 
 
 def test_optional_drt_computations_run_from_the_drt_tab(monkeypatch):
@@ -284,6 +291,46 @@ def test_optional_drt_computations_run_from_the_drt_tab(monkeypatch):
     res2 = at.session_state["results"]
     done = [k for k, sp in res2.eis.spectra.items() if sp.drt is not None and "dual_fit" in sp.drt.extras]
     assert done and all(k.endswith("_mean") for k in done)          # défaut : moyennes seulement
+
+
+def _chart_titles(at) -> list:
+    import json
+    out = []
+    for c in at.get("plotly_chart"):
+        title = (json.loads(c.proto.spec).get("layout") or {}).get("title") or {}
+        out.append(title.get("text", "") if isinstance(title, dict) else str(title))
+    return out
+
+
+def test_process_tracking_and_family_calibration_render_with_dual_fits():
+    """Dual fits présents : dispersion, R/τ vs étape, décomposition, carte, étalonnage par famille."""
+    from core import app_state as S
+    from tests.test_process_families import _drifting
+    from tests.v3_data import build_session
+
+    exp, ms, res = build_session()
+    _drifting(res, el=1)
+    _drifting(res, el=2)
+    at = _app("import streamlit as st\nfrom core import app_state as S\nfrom ui import page_analysis\nS.init_state(st.session_state)\n"
+              "page_analysis.render()\n")
+    state = {}
+    S.init_state(state)
+    S.load_archive_state(state, exp, ms, res)
+    for k, v in state.items():
+        at.session_state[k] = v
+    at.run()
+    assert not at.exception
+    at.selectbox(key="trk_bio").set_value("miR-21").run()
+    at.selectbox(key="cmp_bio").set_value("miR-21").run()
+    assert not at.exception
+    titles = _chart_titles(at)
+    for words in ("Dispersion des τ0", "Processus selon l'étape", "Décomposition du dual fit, toutes les étapes",
+                  "Carte des DRT", "Différence à"):
+        assert any(words in t for t in titles), words
+    at.radio(key="cal_eis_source").set_value("family").run()
+    assert not at.exception
+    titles = _chart_titles(at)
+    assert any("Étalonnage par famille de processus" in t for t in titles)
 
 
 def test_import_page_with_one_folder_per_channel():

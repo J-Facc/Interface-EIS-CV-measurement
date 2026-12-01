@@ -234,6 +234,8 @@ def calibration_level_rows(curves: list) -> list:
             rows.append({"Courbe": c.label, "Biomarqueur": c.biomarker, "Grandeur": c.quantity, "Source": c.source,
                          "[c] (mol/L)": lv.concentration, "log10([c])": lv.log_c, "Moyenne": lv.mean,
                          "Écart-type (ddof=1)": lv.std, "n réplicats": lv.n, "Remarque": lv.note})
+            if c.source == "family":            # barres combinées : réplicats ⊕ référence probe propagée
+                rows[-1].update({"dont réplicats": lv.std_replicates, "dont probe (propagé)": lv.std_probe})
     return rows
 
 

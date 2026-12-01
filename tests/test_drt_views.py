@@ -236,6 +236,10 @@ def test_every_figure_of_the_subtabs_has_a_complete_help_menu():
     used = {n.args[2].value for n in ast.walk(tree)
             if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "_figure" and len(n.args) >= 3
             and isinstance(n.args[2], ast.Constant)}
+    cal = ast.parse((REPO / "ui" / "calibration_tabs.py").read_text(encoding="utf-8"))
+    used |= {n.slice.value for n in ast.walk(cal) if isinstance(n, ast.Subscript)
+             and isinstance(n.value, ast.Attribute) and n.value.attr == "FIGURE_HELP"
+             and isinstance(n.slice, ast.Constant)}
     assert used == set(H.FIGURE_HELP)
     for key, text in {**H.FIGURE_HELP, "guide": H.DRT_GUIDE}.items():
         titles = [t for t, _ in text["sections"]]

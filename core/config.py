@@ -116,6 +116,34 @@ class DualFitSettings(BaseModel):
     near_ideal_beta: float = 0.98
 
 
+class ManualFamilySettings(BaseModel):
+    # Famille de processus définie à la main : fenêtre de τ0 (s) nommée.
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    tau_min: float
+    tau_max: float
+
+
+class FamiliesSettings(BaseModel):
+    # Familles de processus (core/process_families.py) : le même processus du dual fit suivi
+    # d'une étape à l'autre. Automatiques (manual vide) : appariement un-à-un à ±tol_dec décade
+    # de la dernière position connue ; manuelles : fenêtres de τ0 nommées.
+    model_config = ConfigDict(extra="forbid")
+
+    tol_dec: float = 0.25
+    exclude_out_of_range: bool = True
+    manual: list[ManualFamilySettings] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _valid(self):
+        from core.process_families import FamilySettings     # mêmes règles que le calcul
+
+        FamilySettings(tol_dec=self.tol_dec, exclude_out_of_range=self.exclude_out_of_range,
+                       manual=tuple((m.name, m.tau_min, m.tau_max) for m in self.manual))
+        return self
+
+
 #: Moteurs DRT reconnus (drt/engine.py : ENGINES) — dupliqués ici pour que la validation de la
 #: config n'importe pas le moteur ; tests/test_config.py garde l'égalité.
 DRT_ENGINES = ("bayes_drt2", "hybdrt")
@@ -145,6 +173,7 @@ class DRTSettings(BaseModel):
     peaks: DRTPeakSettings = Field(default_factory=DRTPeakSettings)
     pfrt: PFRTSettings = Field(default_factory=PFRTSettings)
     dual_fit: DualFitSettings = Field(default_factory=DualFitSettings)
+    families: FamiliesSettings = Field(default_factory=FamiliesSettings)
     mode: str = "optimize"
 
     @model_validator(mode="after")
