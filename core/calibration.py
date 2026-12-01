@@ -83,6 +83,8 @@ class CalPoint:
     included: bool = True
     reason: str = ""
     kk_nonconform: bool = False
+    family: str = ""             # étalonnage par famille de processus : nom de la famille
+    reference_sd: float = float("nan")   # écart-type (ddof = 1) des réplicats probe (famille)
 
 
 @dataclass
@@ -95,6 +97,10 @@ class CalLevel:
     std: float                   # NaN si n < 2
     n: int
     note: str = ""
+    # Étalonnage par famille : std = √(std_replicates² + std_probe²), std_probe = incertitude
+    # propagée de la référence probe (moyenne quadratique sur les points du niveau).
+    std_replicates: float = float("nan")
+    std_probe: float = float("nan")
 
 
 @dataclass
@@ -226,10 +232,13 @@ def build_curves(points: list, view: str = VIEW_BIOMARKER, quantity: str = "", s
     groups: dict = {}
     for p in points:
         key = (p.biomarker,) if view == VIEW_BIOMARKER else (p.biomarker, p.channel_id, p.electrode)
-        groups.setdefault(key, []).append(p)
+        groups.setdefault(key + ((p.family,) if p.family else ()), []).append(p)
     curves = []
     for key in sorted(groups):
+        n_base = 1 if view == VIEW_BIOMARKER else 3
         label = key[0] if view == VIEW_BIOMARKER else f"{key[0]} — canal {key[1]} · électrode {key[2]}"
+        if len(key) > n_base:
+            label += f" — {key[n_base]}"
         pts = groups[key]
         curves.append(_regress(CalCurve(biomarker=key[0], label=label, quantity=quantity, source=source,
                                         levels=calibration_levels(pts), points=pts)))
@@ -239,6 +248,98 @@ def build_curves(points: list, view: str = VIEW_BIOMARKER, quantity: str = "", s
 def eis_calibration(results, experiment, source: str = SOURCE_DRT, view: str = VIEW_BIOMARKER) -> list:
     """Étalonnage EIS : log10(Rct/Rct_probe) vs log10([c]), une courbe par biomarqueur ou électrode."""
     return build_curves(eis_points(results, experiment, source), view, "log10(Rct / Rct_probe)", source)
+
+
+# ── Étalonnage par FAMILLE de processus (dual fit, core/process_families.py) ──────
+#
+# Valeur d'un réplicat = R de la famille dans le dual fit de ce réplicat (somme si deux processus
+# y tombent). Référence = moyenne des R de la famille dans les réplicats « probe » de la MÊME
+# électrode (à défaut : le spectre moyen probe). Si aucun réplicat d'une étape n'a de dual fit, le
+# spectre MOYEN de l'étape fournit un point unique (signalé, sans barre d'erreur). Deux grandeurs :
+# log10(R/R_probe) (défaut, cohérente avec l'étalonnage EIS) ou (R − R_probe)/R_probe (script
+# « DRT_DUAL_FIT_BATCH »). Barres d'erreur : écart-type des réplicats (ddof = 1) COMBINÉ à
+# l'incertitude propagée de la référence probe (écart-type de ses réplicats, ddof = 1).
+
+QUANTITY_LOG = "log"
+QUANTITY_REL = "relative"
+FAMILY_QUANTITIES = {QUANTITY_LOG: "log10(R / R_probe)", QUANTITY_REL: "(R − R_probe) / R_probe"}
+SOURCE_FAMILY = "family"
+REASON_FAMILY_ABSENT = "famille absente de ce spectre"
+NOTE_MEAN_SPECTRUM = "spectre moyen (dual fit des réplicats non calculé)"
+
+
+def _family_y(v: float, ref: float, quantity: str) -> float:
+    return float(np.log10(v / ref)) if quantity == QUANTITY_LOG else float((v - ref) / ref)
+
+
+def _family_dy_dref(v: float, ref: float, quantity: str) -> float:
+    return -1.0 / (ref * np.log(10.0)) if quantity == QUANTITY_LOG else -v / ref ** 2
+
+
+def family_points(results, experiment, tracking, quantity: str = QUANTITY_LOG) -> list:
+    """Points d'étalonnage (étapes conc_i) de chaque famille d'un ``FamilyTracking``."""
+    eis = results.eis
+    bio_channels = {ch.id for ch in experiment.channels if ch.biomarker == tracking.biomarker}
+    out = []
+    for f in tracking.families:
+        refs: dict = {}
+        for g in eis.groups.values():
+            if g.channel_id not in bio_channels or g.step != "probe":
+                continue
+            vals = [tracking.value(k, f.index) for k in g.replicate_keys]
+            vals = [v for v in vals if np.isfinite(v) and v > 0]
+            if not vals and g.mean_key:
+                mv = tracking.value(g.mean_key, f.index)
+                vals = [mv] if np.isfinite(mv) and mv > 0 else []
+            refs[(g.channel_id, g.electrode)] = vals
+        for g in eis.groups.values():
+            if g.channel_id not in bio_channels or g.step in ("bare", "probe") or g.concentration is None:
+                continue
+            ref_vals = refs.get((g.channel_id, g.electrode), [])
+            ref = float(np.mean(ref_vals)) if ref_vals else float("nan")
+            ref_sd = float(np.std(ref_vals, ddof=1)) if len(ref_vals) > 1 else float("nan")
+            reps = [eis.spectra[k] for k in g.replicate_keys if k in eis.spectra]
+            have_dual = [s for s in reps if s.drt is not None and "dual_fit" in s.drt.extras]
+            sources = [(s.key, s.replicate, "") for s in have_dual] or (
+                [(g.mean_key, 0, NOTE_MEAN_SPECTRUM)] if g.mean_key else [])
+            for key, rep, note in sources:
+                v = tracking.value(key, f.index)
+                sp = eis.spectra.get(key)
+                p = CalPoint(biomarker=tracking.biomarker, channel_id=g.channel_id, electrode=g.electrode,
+                             step=g.step, replicate=int(rep or 0), concentration=float(g.concentration), value=v,
+                             reference=ref, y=float("nan"), kk_nonconform=bool(sp is not None and sp.kk_conform is False),
+                             family=f.name, reference_sd=ref_sd, reason=note)
+                if not np.isfinite(v):
+                    p.included, p.reason = False, REASON_FAMILY_ABSENT
+                elif not v > 0:
+                    p.included, p.reason = False, REASON_NONPOSITIVE
+                elif not np.isfinite(ref):
+                    p.included, p.reason = False, REASON_NO_PROBE
+                else:
+                    p.y = _family_y(v, ref, quantity)
+                out.append(p)
+    return out
+
+
+def family_calibration(results, experiment, tracking, quantity: str = QUANTITY_LOG,
+                       view: str = VIEW_BIOMARKER) -> list:
+    """Étalonnage par famille : une courbe par (biomarqueur | électrode) × famille."""
+    if quantity not in FAMILY_QUANTITIES:
+        raise ValueError(f"Grandeur d'étalonnage inconnue : {quantity!r}.")
+    pts = family_points(results, experiment, tracking, quantity)
+    curves = build_curves(pts, view, FAMILY_QUANTITIES[quantity], SOURCE_FAMILY)
+    for c in curves:
+        for lv in c.levels:
+            mine = [p for p in c.points if p.included and p.concentration == lv.concentration]
+            u2 = [(_family_dy_dref(p.value, p.reference, quantity) * p.reference_sd) ** 2 for p in mine
+                  if np.isfinite(p.reference_sd)]
+            lv.std_replicates = lv.std
+            lv.std_probe = float(np.sqrt(np.mean(u2))) if u2 else float("nan")
+            if np.isfinite(lv.std) and np.isfinite(lv.std_probe):
+                lv.std = float(np.sqrt(lv.std ** 2 + lv.std_probe ** 2))
+            if any(p.reason == NOTE_MEAN_SPECTRUM for p in mine):
+                lv.note = (lv.note + " ; " if lv.note else "") + NOTE_MEAN_SPECTRUM
+    return curves
 
 
 def cv_calibration(results, experiment, view: str = VIEW_BIOMARKER) -> list:

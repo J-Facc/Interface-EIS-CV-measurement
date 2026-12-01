@@ -163,7 +163,7 @@ def _render_drt_tab(results, config: dict, theme: str) -> None:
                 st.error(f"« {k} » — {OPTIONAL_LABELS.get(kind, kind)} en échec : {msg}")
         drt_tabs.render(results, config, theme, [g.key for g in gs],
                         launch=lambda kinds, keys: _launch_extras(results, config, kinds, keys),
-                        busy=_busy(), group_label=_group_label)
+                        busy=_busy(), group_label=_group_label, experiment=st.session_state.get(S.EXPERIMENT))
     st.markdown("**Diagnostics par spectre**")
     st.dataframe(pd.DataFrame(drt_rows(results)), hide_index=True, width="stretch")
     if ce is not None:

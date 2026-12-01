@@ -10,6 +10,9 @@ import pandas as pd
 import streamlit as st
 
 from core.calibration import (
+    FAMILY_QUANTITIES,
+    QUANTITY_LOG,
+    SOURCE_FAMILY,
     LEGACY_LOGLOG,
     LEGACY_SIGNAL,
     SOURCE_DRT,
@@ -19,8 +22,12 @@ from core.calibration import (
     VIEW_ELECTRODE,
     cv_calibration,
     eis_calibration,
+    family_calibration,
     legacy_curves,
 )
+from core.drt_optional import OptionalSettings
+from core.process_families import FamilySettings, track_families
+from ui import help_texts as H
 from core.display import cv_display_groups
 from core.report_tables import (
     calibration_level_rows,
@@ -65,12 +72,16 @@ def render_eis_calibration_tab(results, experiment, theme: str) -> None:
                "log10(Rct_norm) vs log10([c]). Chaque réplicat est normalisé puis les réplicats sont moyennés "
                "par concentration. Un verdict KK non conforme est signalé (◆), jamais exclu.")
     c1, c2 = st.columns(2)
-    source = c1.radio("Source de Rct", [SOURCE_DRT, SOURCE_FIT], format_func=SOURCE_LABELS.get, horizontal=True,
-                      key="cal_eis_source")
+    labels = {**SOURCE_LABELS, SOURCE_FAMILY: "famille de processus (dual fit)"}
+    source = c1.radio("Source du signal", [SOURCE_DRT, SOURCE_FIT, SOURCE_FAMILY], format_func=labels.get,
+                      horizontal=True, key="cal_eis_source")
     with c2:
         view = _view("cal_eis_view")
-    curves = eis_calibration(results, experiment, source, view)
-    _curves_block(curves, f"Étalonnage EIS ({SOURCE_LABELS[source]})", "log10(Rct / Rct_probe)", theme, "cal_eis")
+    if source == SOURCE_FAMILY:
+        _family_block(results, experiment, view, theme)
+    else:
+        curves = eis_calibration(results, experiment, source, view)
+        _curves_block(curves, f"Étalonnage EIS ({SOURCE_LABELS[source]})", "log10(Rct / Rct_probe)", theme, "cal_eis")
     with st.expander("Anciennes courbes (v2) : spectre moyen, |Rct_probe − Rct_c| / Rct_probe et log-log"):
         c3, c4, c5 = st.columns(3)
         lsrc = c3.radio("Source", [SOURCE_FIT, SOURCE_DRT], horizontal=True, key="cal_legacy_src",
@@ -86,6 +97,30 @@ def render_eis_calibration_tab(results, experiment, theme: str) -> None:
                                                   y_title=lc[0].quantity, theme_mode=theme, show_replicates=False),
                             width="stretch", key="cal_legacy_fig")
             st.dataframe(pd.DataFrame(calibration_regression_rows(lc)), hide_index=True, width="stretch")
+
+
+def _family_block(results, experiment, view: str, theme: str) -> None:
+    """Étalonnage par famille de processus du dual fit : une courbe par famille."""
+    config = results.config or {}
+    quantity = st.radio("Grandeur", list(FAMILY_QUANTITIES), index=list(FAMILY_QUANTITIES).index(QUANTITY_LOG),
+                        format_func=FAMILY_QUANTITIES.get, horizontal=True, key="cal_fam_quantity")
+    text = H.FIGURE_HELP["calibration_family"]
+    with st.expander(text["title"]):
+        st.markdown(H.how_to_read_markdown(text))
+    try:
+        fset, opt = FamilySettings.from_config(config), OptionalSettings.from_config(config)
+    except (TypeError, ValueError) as exc:
+        st.error(f"Réglages des familles invalides : {exc}")
+        return
+    curves, msgs = [], []
+    for bio in sorted({ch.biomarker for ch in experiment.channels}):
+        tr = track_families(results, experiment, bio, fset, opt)
+        if tr.message:
+            msgs.append(f"{bio} : {tr.message}")
+        curves += family_calibration(results, experiment, tr, quantity, view)
+    for m in msgs:
+        st.caption(m)
+    _curves_block(curves, "Étalonnage par famille de processus", FAMILY_QUANTITIES[quantity], theme, "cal_fam")
 
 
 def render_cv_tab(results, experiment, measurements, theme: str) -> None:

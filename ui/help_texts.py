@@ -439,3 +439,138 @@ FIGURE_HELP = {
         ],
     },
 }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Comparaison des étapes, suivi des processus, étalonnage par famille (phase 6)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _menu(*sections) -> dict:
+    return {"title": "ℹ️ Comment lire ce graphique", "sections": list(sections)}
+
+
+FIGURE_HELP.update({
+    "comparison_normalized": _menu(
+        ("Ce que montre le graphique", "La DRT du spectre moyen de chaque étape de l'électrode (bare, probe, "
+         "concentrations), divisée par son aire (γ/R_pol) ou par sa hauteur (γ/γ_max), sur une même grille τ."),
+        ("Comment il est calculé", "DRT enregistrées, interpolées en ln τ sur la plage τ commune à toutes les "
+         "étapes ; R_pol = ∫ max(γ, 0) d ln τ de chaque étape."),
+        ("Comment le lire", "La normalisation efface la TAILLE : on compare la FORME et la POSITION des pics. "
+         "Un pic qui se déplace d'une étape à l'autre = un processus dont la cinétique change ; un pic qui "
+         "apparaît = un processus nouveau (couche d'ADN, hybridation…)."),
+        ("Ce qu'il faut surveiller", "La première courbe (électrode nue, en rouge) a souvent une forme très "
+         "différente : c'est attendu. Des formes identiques avec des tailles différentes : seule la résistance change."),
+        ("Limites", "γ/γ_max dépend de la largeur des pics ; γ/R_pol est préférable pour comparer des parts de "
+         "résistance."),
+    ),
+    "comparison_absolute": _menu(
+        ("Ce que montre le graphique", "Les mêmes DRT, en Ω. La première étape (souvent l'électrode nue, bien "
+         "plus petite) peut être placée sur son propre axe à droite (pointillés)."),
+        ("Comment il est calculé", "DRT enregistrées des spectres moyens, sur la grille τ commune."),
+        ("Comment le lire", "La hauteur et l'aire de chaque pic sont directement comparables entre étapes "
+         "(même axe) : c'est là que se voit l'effet des concentrations."),
+        ("Ce qu'il faut surveiller", "Ne pas comparer la courbe de l'axe droit aux autres : son échelle diffère."),
+        ("Limites", "Les DRT des spectres MOYENS : la dispersion entre réplicats est dans le sous-onglet Réplicats."),
+    ),
+    "comparison_difference": _menu(
+        ("Ce que montre le graphique", "γ(étape) − γ(référence), par défaut la référence est l'étape probe : ce "
+         "que chaque concentration AJOUTE (positif) ou retire (négatif) à la résistance de la sonde, τ par τ. "
+         "ΔR_pol en légende."),
+        ("Comment il est calculé", "Les deux DRT interpolées en ln τ sur la même grille, puis soustraites."),
+        ("Comment le lire", "Un pic positif localisé = un processus dont la résistance augmente avec la "
+         "cible ; sa position dit lequel. ΔR_pol croissant avec la concentration = réponse du capteur."),
+        ("Ce qu'il faut surveiller", "Une alternance positif/négatif autour d'un pic : le pic s'est DÉPLACÉ, "
+         "sans forcément changer d'aire."),
+        ("Limites", "Petites différences au niveau de la bande de crédibilité : non significatives."),
+    ),
+    "drt_map": _menu(
+        ("Ce que montre le graphique", "Les DRT normalisées vues de dessus : une ligne par étape, τ en "
+         "abscisse, couleur = γ normalisée (sombre = là où est la résistance). Les processus du dual fit sont "
+         "marqués par un trait de la couleur de leur famille (sinon, les pics en blanc)."),
+        ("Comment il est calculé", "Mêmes courbes que la superposition normalisée ; familles : sous-onglet "
+         "« Suivi des processus »."),
+        ("Comment le lire", "On suit d'un coup d'œil un processus qui se déplace ou apparaît d'une étape à "
+         "l'autre : même couleur de trait = même famille."),
+        ("Ce qu'il faut surveiller", "Des traits de familles différentes très proches : affectation limite "
+         "(tolérance fit.drt.families.tol_dec)."),
+        ("Limites", "La couleur est relative à chaque ligne (normalisation) : comparer les tailles sur la "
+         "superposition absolue."),
+    ),
+    "dispersion": _menu(
+        ("Ce que montre le graphique", "Une barre par étape ; chaque processus du dual fit du spectre moyen est "
+         "un trait noir à son τ0 et une bande colorée par FAMILLE (même couleur = même processus suivi d'une "
+         "étape à l'autre)."),
+        ("Comment il est calculé", "Familles : appariement un-à-un (coût |Δ log10 τ0|, linear_sum_assignment) "
+         "à ±0,25 décade de la dernière position connue de chaque famille, étape par étape ; bande = plage où "
+         "le processus domine γ et dépasse 5 % de son maximum."),
+        ("Comment le lire", "Une famille présente à toutes les étapes avec un τ0 stable : processus robuste, "
+         "utilisable pour l'étalonnage. Une famille qui apparaît à partir d'une étape : processus créé par la "
+         "fonctionnalisation ou l'hybridation."),
+        ("Ce qu'il faut surveiller", "Deux familles à environ 0,25 décade l'une de l'autre : leur séparation est "
+         "un CHOIX de l'algorithme, pas une mesure — la corriger au besoin par des familles manuelles "
+         "(fit.drt.families.manual)."),
+        ("Limites", "Processus hors de la fenêtre mesurée exclus des familles (gardés dans les tables)."),
+    ),
+    "family_steps": _menu(
+        ("Ce que montre le graphique", "Pour chaque famille : sa résistance R (gauche) et son τ0 (droite) à "
+         "chaque étape, échelles log."),
+        ("Comment il est calculé", "Moyenne ± écart-type (ddof = 1) des réplicats quand au moins deux ont un "
+         "dual fit ; sinon la valeur du spectre moyen, sans barre."),
+        ("Comment le lire", "Une famille dont R croît régulièrement avec la concentration est un bon signal "
+         "d'étalonnage ; τ0 stable confirme qu'il s'agit bien du même processus."),
+        ("Ce qu'il faut surveiller", "Des barres d'erreur plus grandes que l'écart entre étapes : la famille ne "
+         "distingue pas les concentrations."),
+        ("Limites", "Sans dual fit des réplicats, aucune barre d'erreur (lancer le calcul « moyennes ET "
+         "réplicats »)."),
+    ),
+    "decomposition_all": _menu(
+        ("Ce que montre le graphique", "Le meilleur modèle du dual fit de chaque étape, processus colorés par "
+         "famille, avec la DRT."),
+        ("Comment il est calculé", "Éléments de Havriliak-Negami du meilleur modèle (critère BIC par défaut), "
+         "doublons fusionnés ; axe plafonné à 1,6 × max γ."),
+        ("Comment le lire", "On voit quels processus composent chaque étape, et lesquels apparaissent ou "
+         "grossissent avec la cible."),
+        ("Ce qu'il faut surveiller", "Un nombre de processus Q qui change d'une étape à l'autre : une famille "
+         "absente peut n'être que fusionnée avec sa voisine."),
+        ("Limites", "Pics très étroits (quasi RC idéaux) coupés par l'axe ; leur aire reste juste."),
+    ),
+    "calibration_family": _menu(
+        ("Ce que montre le graphique", "Une courbe d'étalonnage par famille de processus : la résistance R de "
+         "la famille normalisée par sa valeur à l'étape probe de la même électrode, en fonction de log10([c])."),
+        ("Comment il est calculé", "Chaque réplicat ayant un dual fit donne R (somme si deux de ses processus "
+         "tombent dans la famille) ; référence = moyenne des réplicats probe de l'électrode ; grandeur "
+         "log10(R/R_probe) ou (R − R_probe)/R_probe ; moyenne par concentration ; droite des moindres carrés "
+         "(R² seulement avec au moins 3 concentrations). Barres = écart-type des réplicats (ddof = 1) combiné à "
+         "l'incertitude propagée de la référence probe."),
+        ("Comment le lire", "Une pente nette et un R² élevé : cette famille porte le signal de la cible. "
+         "Comparer les familles indique quel processus physique répond."),
+        ("Ce qu'il faut surveiller", "Points « spectre moyen » (dual fit des réplicats non calculé) : sans barre "
+         "d'erreur. Une famille absente à certaines concentrations : points exclus, avec la raison."),
+        ("Limites", "Dépend de l'attribution des familles (voir la dispersion des τ) ; les mêmes règles de "
+         "regroupement que l'étalonnage EIS (par électrode ou par biomarqueur) s'appliquent."),
+    ),
+})
+
+COMPARISON_SUMMARY_GLOSSARY = {
+    "Étape": ("Étape de l'électrode (spectre moyen).", "—"),
+    "R_pol_Ohm": ("Aire de la DRT = ∫ max(γ, 0) d ln τ.", "Ω"),
+    "gamma_max_Ohm": ("Hauteur maximale de γ.", "Ω"),
+    "tau_at_gamma_max_s": ("τ du maximum de γ.", "s"),
+    "Pics τ (s)": ("Positions des pics de la table des pics.", "s"),
+    "Dual fit τ0 (s)": ("τ0 des processus du meilleur modèle du dual fit (si calculé).", "s"),
+}
+
+FAMILY_STATS_GLOSSARY = {
+    "Famille": ("Famille de processus (F1 = la plus rapide) ou nom de la famille manuelle.", "—"),
+    "Canal": ("Canal de mesure.", "—"),
+    "Électrode": ("Électrode du canal.", "—"),
+    "Étape": ("Étape (bare, probe, conc_i).", "—"),
+    "présente (moyenne)": ("La famille a-t-elle un processus dans le dual fit du spectre moyen ?", "booléen"),
+    "tau0_moyenne_s": ("τ0 de la famille dans le spectre moyen.", "s"),
+    "R_moyenne_Ohm": ("R de la famille dans le spectre moyen.", "Ω"),
+    "n_réplicats": ("Nombre de réplicats où la famille est trouvée.", "—"),
+    "tau0_réplicats_s": ("Moyenne géométrique des τ0 des réplicats.", "s"),
+    "tau0_réplicats_sd_dec": ("Écart-type des log10 τ0 des réplicats (ddof = 1).", "décade"),
+    "R_réplicats_Ohm": ("Moyenne des R des réplicats.", "Ω"),
+    "R_réplicats_sd_Ohm": ("Écart-type des R des réplicats (ddof = 1).", "Ω"),
+}

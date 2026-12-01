@@ -81,6 +81,16 @@ fit:
       criterion: bic            # bic (conservateur) | lml | lml-bic
       merge_dec: 0.10           # éléments à moins de 0,10 décade fusionnés (un processus coupé)
       near_ideal_beta: 0.98     # β ≥ 0,98 : processus « quasi RC idéal »
+    # Familles de processus (onglet DRT, « Suivi des processus », et étalonnage par famille) :
+    # le même processus du dual fit suivi d'une étape à l'autre (core/process_families.py).
+    families:
+      tol_dec: 0.25                # appariement à ±0,25 décade de la dernière position connue
+      exclude_out_of_range: true   # τ0 hors fenêtre mesurée : gardé dans les tables, hors familles
+      # Familles manuelles (fenêtres de τ0 nommées, s), à la place des familles automatiques :
+      # manual:
+      #   - {name: "Transfert de charge", tau_min: 1.0e-4, tau_max: 1.0e-2}
+      #   - {name: "Diffusion", tau_min: 1.0e-2, tau_max: 10.0}
+      manual: []
     # --- bayes_drt2 seulement (ignorés par hybdrt) ---
     mode: optimize
     # Réglages d'inversion de drt/engine_bayes.py : valeurs = défauts du moteur
