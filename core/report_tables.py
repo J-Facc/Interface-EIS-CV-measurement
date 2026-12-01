@@ -257,3 +257,52 @@ def calibration_point_rows(curves: list) -> list:
                          "Inclus": "oui" if p.included else "non", "Raison": p.reason,
                          "KK": "⚠️ non conforme" if p.kk_nonconform else ""})
     return rows
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Sections v4 des rapports (PDF et HTML) : uniquement si les résultats existent
+# ─────────────────────────────────────────────────────────────────────────────
+
+def drt_report_sections(results: AnalysisResults, experiment) -> list:
+    """Sections ``(type, argument)`` de l'analyse DRT v4, communes aux rapports PDF et HTML.
+
+    * ``("peaks", (canal, électrode))`` — pics des spectres moyens (si table des pics) ;
+    * ``("kk", (canal, électrode))`` — résidus Lin-KK des spectres moyens (si indicateurs) ;
+    * ``("pfrt", clé)`` / ``("dual", clé)`` — spectres MOYENS où le calcul optionnel a été fait ;
+    * ``("comparison", (canal, électrode))`` — au moins deux étapes avec DRT ;
+    * ``("families", (biomarqueur, canal, électrode))`` — familles de processus (dual fit des moyennes) ;
+    * ``("cal_family", biomarqueur)`` — étalonnage par famille, s'il a au moins une courbe.
+
+    Une section sans résultat n'est JAMAIS produite (pas de page vide).
+    """
+    from core.calibration import family_calibration
+    from core.process_families import FamilySettings, track_families
+
+    eis = results.eis
+    means = sorted((s for s in eis.spectra.values() if s.is_mean and s.drt is not None), key=_sort_key)
+    elecs = sorted({(s.channel_id, s.electrode) for s in means})
+    out = []
+    for ce in elecs:
+        mine = [s for s in means if (s.channel_id, s.electrode) == ce]
+        if any(s.drt.peaks is not None and s.drt.peaks.rows for s in mine):
+            out.append(("peaks", ce))
+    for ce in sorted({(s.channel_id, s.electrode) for s in eis.spectra.values()
+                      if s.is_mean and (s.kk_details or {}).get("res_re_pct") is not None}):
+        out.append(("kk", ce))
+    out += [("pfrt", s.key) for s in means if isinstance(s.drt.extras.get(PFRT), dict)]
+    out += [("dual", s.key) for s in means if isinstance(s.drt.extras.get(DUAL_FIT), dict)]
+    out += [("comparison", ce) for ce in elecs if sum((s.channel_id, s.electrode) == ce for s in means) >= 2]
+    config = results.config or {}
+    try:
+        fset, opt = FamilySettings.from_config(config), OptionalSettings.from_config(config)
+    except (TypeError, ValueError):
+        return out
+    for bio in sorted({ch.biomarker for ch in experiment.channels}):
+        tr = track_families(results, experiment, bio, fset, opt)
+        if not tr.families:
+            continue
+        for ce in sorted({(e.channel_id, e.electrode) for e in tr.entries if e.is_mean}):
+            out.append(("families", (bio,) + ce))
+        if any(c.levels for c in family_calibration(results, experiment, tr)):
+            out.append(("cal_family", bio))
+    return out

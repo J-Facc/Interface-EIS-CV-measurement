@@ -2,7 +2,9 @@
 
 Mêmes figures que l'application (fonctions de ``plotting``, version Plotly) et mêmes tableaux
 (``core.report_tables``). plotly.js est inclus UNE fois, dans la première figure : le fichier
-s'ouvre hors ligne, sans dépendance.
+s'ouvre hors ligne, sans dépendance. Les sections de l'analyse DRT v4 n'apparaissent que si leurs
+résultats existent (``core.report_tables.drt_report_sections``), chacune avec les textes d'aide de
+l'application (``ui/help_texts.py``, chaînes pures) en sections repliables.
 """
 
 from __future__ import annotations
@@ -23,7 +25,16 @@ from core.report_tables import (
     group_rows,
     rct_rows,
 )
+from core.calibration import FAMILY_QUANTITIES, family_calibration
+from core.drt_comparison import comparison_view, decomposition_all_view, dispersion_view, family_steps_view
+from core.drt_optional import OptionalSettings
+from core.drt_views import dual_view, kk_view, peaks_view, pfrt_view
+from core.process_families import FamilySettings, family_stats, track_families
+from core.report_tables import drt_report_sections, dual_fit_tables, kk_rows, peak_rows, peak_summary_rows
 from core.version import APP_VERSION
+from plotting import drt_plots as P
+from plotting.eis_plots import kk_residuals_figure
+from ui import help_texts as H
 from plotting.calibration_plots import calibration_figure_v3
 from plotting.cv_plots import cv_figure
 from plotting.eis_plots import bode_figure, drt_peak_figure, nyquist_replicates_figure
@@ -36,6 +47,8 @@ nav{background:#f3f4f6;padding:12px 16px;border-radius:8px}nav a{display:inline-
 table.dataframe{border-collapse:collapse;font-size:12px;margin:8px 0;display:block;overflow-x:auto}
 table.dataframe th,table.dataframe td{border:1px solid #d1d5db;padding:3px 6px;text-align:right}
 table.dataframe th{background:#eef2f7}.meta{color:#4b5563}
+details{background:#f9fafb;border:1px solid #e5e7eb;border-radius:6px;padding:6px 10px;margin:6px 0}
+details summary{cursor:pointer;font-weight:600}details p{margin:6px 0;font-size:14px}
 """
 
 
@@ -63,6 +76,113 @@ class _Doc:
 
     def p(self, text: str) -> None:
         self.parts.append(f"<p>{html.escape(text)}</p>")
+
+    def help(self, text: dict) -> None:
+        """Menu « Comment lire… » de l'application, en section repliable."""
+        body = "".join(f"<p><strong>{html.escape(t)}.</strong> {html.escape(b)}</p>" for t, b in text["sections"])
+        self.parts.append(f"<details><summary>{html.escape(text['title'])}</summary>{body}</details>")
+
+
+def _drt_v4(d: "_Doc", results, experiment, theme_mode: str) -> None:
+    """Sections de l'analyse DRT v4 — seulement celles dont les résultats existent."""
+    sections = drt_report_sections(results, experiment)
+    if not sections:
+        return
+    cfg = results.config or {}
+    opt = OptionalSettings.from_config(cfg)
+    fset = FamilySettings.from_config(cfg)
+    trackers = {}
+
+    def tracking(bio):
+        if bio not in trackers:
+            trackers[bio] = track_families(results, experiment, bio, fset, opt)
+        return trackers[bio]
+
+    def means(ce):
+        return sorted((s for s in results.eis.spectra.values() if s.is_mean and (s.channel_id, s.electrode) == ce),
+                      key=lambda s: step_sort_key(s.step))
+    d.section("drt-guide", "Analyse DRT — guide de lecture")
+    d.help(H.DRT_GUIDE)
+    for kind, arg in sections:
+        if kind == "peaks":
+            ch, el = arg
+            d.section(f"pics-c{ch}e{el}", f"Pics de γ(τ) — canal {ch}, électrode {el}")
+            d.help(H.FIGURE_HELP["peaks"])
+            keys = []
+            for sp in means(arg):
+                v = peaks_view(sp) if sp.drt is not None else None
+                if v is not None and v["peaks"]:
+                    d.fig(P.peaks_area_figure(v, theme_mode=theme_mode))
+                    keys.append(sp.key)
+            d.table(peak_rows(results, keys))
+            d.table(peak_summary_rows(results, keys))
+            d.help(H.PEAKS_HOW_TO_READ)
+        elif kind == "kk":
+            ch, el = arg
+            d.section(f"kk-c{ch}e{el}", f"Validité Kramers-Kronig — canal {ch}, électrode {el}")
+            d.help(H.KK_HOW_TO_READ)
+            keys = []
+            for sp in means(arg):
+                v = kk_view(sp)
+                if v is not None:
+                    d.fig(kk_residuals_figure(v["f"], v["res_re_pct"], v["res_im_pct"], M=v["M"], mu=v["mu"],
+                                              rms_pct=v["rms_pct"], max_pct=v["max_pct"], verdict=v["verdict"],
+                                              title=f"{sp.key} — résidus Kramers-Kronig", theme_mode=theme_mode))
+                    keys.append(sp.key)
+            d.table(kk_rows(results, keys))
+        elif kind == "pfrt":
+            d.section(f"pfrt-{arg}", f"PFRT d'ensemble — {arg}")
+            v = pfrt_view(results.eis.spectra[arg])
+            for fig, key in ((P.pfrt_figure, "pfrt"), (P.pfrt_ensemble_figure, "pfrt_ensemble"),
+                             (P.pfrt_sensitivity_figure, "pfrt_sensitivity")):
+                d.fig(fig(v, theme_mode=theme_mode))
+                d.help(H.FIGURE_HELP[key])
+        elif kind == "dual":
+            d.section(f"dual-{arg}", f"Dual fit — {arg}")
+            v = dual_view(results.eis.spectra[arg], opt)
+            d.fig(P.bayes_factors_figure(v, theme_mode=theme_mode))
+            d.help(H.FIGURE_HELP["bayes_factors"])
+            d.fig(P.dual_decomposition_figure(v, theme_mode=theme_mode))
+            d.help(H.FIGURE_HELP["dual_decomposition"])
+            cand, procs = dual_fit_tables(results, arg, opt)
+            d.table(procs)
+            d.table(cand)
+        elif kind == "comparison":
+            ch, el = arg
+            bio = next((c.biomarker for c in experiment.channels if c.id == ch), "")
+            v = comparison_view(results, ch, el, tracking=tracking(bio))
+            d.section(f"cmp-c{ch}e{el}", f"Comparaison des étapes — canal {ch}, électrode {el}")
+            for fig, key in ((P.comparison_normalized_figure, "comparison_normalized"),
+                             (P.comparison_absolute_figure, "comparison_absolute"),
+                             (P.comparison_difference_figure, "comparison_difference"),
+                             (P.drt_map_figure, "drt_map")):
+                if key == "comparison_difference" and not v["diffs"]:
+                    continue
+                d.fig(fig(v, theme_mode=theme_mode))
+                d.help(H.FIGURE_HELP[key])
+            d.table(v["summary"])
+        elif kind == "families":
+            bio, ch, el = arg
+            tr = tracking(bio)
+            d.section(f"fam-{bio}-c{ch}e{el}", f"Familles de processus — {bio}, canal {ch}, électrode {el}")
+            for view, fig, key in ((dispersion_view(results, tr, ch, el, opt), P.dispersion_figure, "dispersion"),
+                                   (family_steps_view(results, tr, ch, el), P.family_steps_figure, "family_steps"),
+                                   (decomposition_all_view(results, tr, ch, el, opt), P.decomposition_all_figure,
+                                    "decomposition_all")):
+                if view is not None:
+                    d.fig(fig(view, theme_mode=theme_mode))
+                    d.help(H.FIGURE_HELP[key])
+            d.table(family_stats(tr, results, ch, el))
+        elif kind == "cal_family":
+            tr = tracking(arg)
+            d.section(f"calfam-{arg}", f"Étalonnage par famille de processus — {arg}")
+            d.help(H.FIGURE_HELP["calibration_family"])
+            for q, label in FAMILY_QUANTITIES.items():
+                curves = family_calibration(results, experiment, tr, q, VIEW_BIOMARKER)
+                d.fig(calibration_figure_v3(curves, title=f"Étalonnage par famille — {arg}", y_title=label,
+                                            theme_mode=theme_mode))
+                d.table(calibration_regression_rows(curves))
+                d.table(calibration_level_rows(curves))
 
 
 def build_html(experiment, measurements, results=None, theme_mode: str = "light") -> str:
@@ -105,6 +225,7 @@ def build_html(experiment, measurements, results=None, theme_mode: str = "light"
                     d.fig(drt_peak_figure([(s.step, s.drt) for s in sps],
                                           title=f"DRT — canal {ch}, électrode {el} (spectres moyens)",
                                           theme_mode=theme_mode))
+        _drt_v4(d, results, experiment, theme_mode)
         d.section("rct", "Rct — fit Randles et DRT")
         d.table(group_rows(results))
         d.table(rct_rows(results))
