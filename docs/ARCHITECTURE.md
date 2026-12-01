@@ -1,4 +1,4 @@
-# EIS Analyzer — Architecture (v3)
+# EIS Analyzer — Architecture (v4)
 
 > Document de référence, aligné sur le code (le code fait foi). Dépôt :
 > https://github.com/J-Facc/Interface-EIS-CV-measurement — application web locale
@@ -7,7 +7,8 @@
 >
 > Documents associés : [REFERENCE_MAINTENANCE.html](REFERENCE_MAINTENANCE.html) (aide-mémoire),
 > [MEASUREMENT_MODEL.md](MEASUREMENT_MODEL.md), [CIRCUIT_UTILISATEUR.md](CIRCUIT_UTILISATEUR.md),
-> [DRT_BAYESIENNE.md](DRT_BAYESIENNE.md), `drt/PROVENANCE.md`, `drt/VALIDATION_REGLAGES.md`.
+> [DRT_BAYESIENNE.md](DRT_BAYESIENNE.md), `drt/PROVENANCE.md`, `drt/VALIDATION_REGLAGES.md`,
+> `drt/VALIDATION_HYBDRT.md` (moteur hybrid-drt, v4).
 > L'architecture v2 (pages Import / Prétraitement / EIS seule / CV seule / Export) est dans
 > l'historique git (`git show 305ad88:docs/ARCHITECTURE.md`).
 
@@ -53,6 +54,12 @@ Interface-EIS-CV-measurement/
 │   ├── pipeline.py           orchestration d'UN groupe : measurement model + KK → fit Orazem → DRT
 │   ├── measurement_model.py · validator.py   structure d'erreur, verdict Kramers-Kronig
 │   ├── drt_peak.py           Rct_DRT = aire du pic principal de γ(τ)
+│   ├── drt_peaks.py          v4 : TOUS les pics (limites, aires, fit RC/Voigt, reproductibilité)
+│   ├── drt_optional.py       v4 : PFRT, dual fit, contre-vérification (lignes, annotation des pics)
+│   ├── drt_views.py          v4 : données prêtes à tracer + CSV de chaque sous-onglet DRT
+│   ├── drt_comparison.py     v4 : comparaison des étapes (normalisée, absolue, différence, carte)
+│   ├── process_families.py   v4 : familles de processus (appariement τ entre étapes)
+│   ├── circuit_presets.py    v4 : préréglages de circuit (dont le circuit CPE des scripts)
 │   ├── cv.py                 pic anodique, ΔI/I
 │   ├── calibration.py        étalonnages (source unique) ; courbes v2 conservées
 │   ├── results.py            résultats SÉRIALISABLES (groupes, spectres, fits, DRT, CV, échecs)
@@ -61,18 +68,30 @@ Interface-EIS-CV-measurement/
 │   ├── models.py             EISSpectrum, GroupAnalysis… (pipeline)
 │   └── version.py · logger.py
 │
-├── fits/ · circuit/ · drt/   bibliothèques numériques (inchangées en v3) — n'importent jamais core
+├── fits/ · circuit/          bibliothèques numériques — n'importent jamais core
+│   ├── fits/voigt.py         v4 : fit RC (Voigt) à τ fixés
+│   └── fits/kk_validation.py Lin-KK + indicateurs des scripts (`kk_indicators`)
+├── drt/                      moteurs DRT — n'importent jamais core
+│   ├── engine.py             FAÇADE : `fit_drt(engine=…)`, `run_pfrt`, `run_dual_fit`
+│   ├── engine_bayes.py       bayes_drt2 (CmdStan) — moteur par défaut
+│   ├── engine_hybdrt.py      hybrid-drt (Huang et al.), QPHB, PFRT, dual fit — sans CmdStan
+│   ├── common.py             fenêtre τ, intégration, validation du spectre (partagés)
+│   ├── bayes_drt2/ · third_party/{hybdrt,mitlef}   code vendu (BSD-3, PROVENANCE.md)
+│   └── validation/           matrices synthétiques A3/A4 et résultats (.jsonl)
 ├── plotting/                 reçoit des données, ne calcule rien
 │   ├── eis_plots.py          Nyquist/Bode (réplicats), fit, DRT (pic + zone), sélection de points
 │   ├── cv_plots.py · calibration_plots.py · theme.py      Plotly
 │   └── mpl_plots.py          matplotlib (rapport PDF), mêmes données
 ├── exports/                  archive.py · report_pdf.py · report_html.py
-├── ui/                       pages + circuit_editor.py, archive_loader.py, calibration_tabs.py, nav.py
+├── ui/                       pages + circuit_editor.py, archive_loader.py, calibration_tabs.py, nav.py,
+│                             drt_tabs.py (9 sous-onglets DRT), help_texts.py (aides, sans Streamlit)
+├── tools/                    études hors application : run_hybdrt_study.py, compare_engines.py
 ├── docs/                     ARCHITECTURE (ce fichier) · REFERENCE_MAINTENANCE.html · …
 └── tests/                    pytest (dont tests/data/cv_bare_2cycles.txt : CV réelle anonymisée)
 ```
 
-Créés à l'exécution et ignorés par git : `logs/`, `user_data/` (en développement), `sessions/`.
+Créés à l'exécution et ignorés par git : `logs/`, `user_data/` (en développement), `sessions/`,
+`reference_scripts/` (scripts de référence personnels, jamais committés).
 
 ---
 
@@ -88,7 +107,9 @@ ui / plotting / exports ──► core ──► drt ──► fits.result
 | Couche | Règle |
 |---|---|
 | `core/` | Jamais d'import Streamlit. |
-| `fits/`, `drt/`, `circuit/` | N'importent jamais `core`, `ui`, `plotting`, `exports` ni Streamlit. |
+| `fits/`, `drt/`, `circuit/` | N'importent jamais `core`, `ui`, `plotting`, `exports` ni Streamlit. `drt` n'importe de `fits` que `fits.result`. |
+| `drt/third_party/` | Code vendu, exclu des tests d'architecture ; chargé par `sys.path` (`drt/__init__.py`). |
+| `tools/` | Scripts en ligne de commande ; peuvent importer `core` et `drt`, jamais importés par l'application. |
 | `plotting/` | Reçoit des données, ne calcule rien (étalonnages : `core/calibration.py`). |
 | `ui/` | Appelle `core/`, n'implémente pas de physique. La page Visualisation n'importe ni fit ni DRT (test). |
 | Tous les dossiers | Un `__init__.py` dans chaque paquet. |
@@ -195,6 +216,35 @@ invalide l'aval ; un rechargement d'archive pose tout d'un coup (`results_source
   de base (option future : soustraire une droite ajustée sur le pied du pic) ;
   ΔI/I = (I_probe − I)/I_probe, I_probe = moyenne des pics « probe » de la même électrode.
 
+### DRT v4 : moteurs, pics, calculs optionnels (`drt/engine.py`, `core/drt_*.py`)
+
+* **Deux moteurs**, choisis par `fit.drt.engine` (`bayes_drt2` par défaut, `hybdrt`) via la
+  façade `drt.engine.fit_drt(spectrum, engine=…)`. Les deux rendent le MÊME contrat `FitResult`
+  (test `test_drt_fitresult_contract`) ; hybrid-drt ajoute `drt_extras` (candidats de pics par
+  courbure). Réglages hybrid-drt : `fit.drt.hybdrt` (QPHB, `max_iter = 200`, `nonneg`). Le moteur
+  par défaut ne change qu'après la comparaison sur données réelles (`drt/VALIDATION_HYBDRT.md` §5).
+* **Pics** (`core/drt_peaks.py`, appelé par `drt_task`) : positions (`fit.drt.peaks.method` :
+  `auto` = courbure hybrid-drt puis recalage sur les maxima, `maxima` = maxima seuls), limites
+  (vallée, couture de courbure, `edge_frac`), aire de chaque pic, R_pol hors pics, fit RC à τ
+  fixés (`fits/voigt.py`) ; table `PeakTable` dans `DRTRecord.extras["peaks"]`. Reproductibilité
+  entre réplicats et moyenne (`peak_reproducibility`). Rct_DRT (`core/drt_peak.py`) reste le signal
+  des étalonnages.
+* **Kramers-Kronig** : `kk_verdict` (test binomial ±2σ) reste le SEUL verdict ; les indicateurs
+  des scripts (Lin-KK µ, RMS, résidus) sont calculés par `core.results.kk_details_of` et affichés.
+* **Calculs optionnels** (`DRTExtrasRun`, en arrière-plan, sur demande, moyennes par défaut) :
+  PFRT (probabilité de chaque pic, ensemble de facteurs), dual fit (sélection du nombre de
+  processus par facteurs de Bayes, éléments HN) et contre-vérification (l'autre moteur). Un échec
+  est isolé par spectre ET par calcul (`optional_errors`, ligne `Failure`). Durée estimée à partir
+  des durées mesurées (`estimate_seconds`). Ils exigent hybrid-drt.
+* **Comparaison et familles** : `core/drt_comparison.py` (γ normalisée aire|max, absolue,
+  différence à une étape de référence, carte), `core/process_families.py` (appariement 1-pour-1
+  des processus du dual fit entre étapes, `linear_sum_assignment`, tolérance `tol_dec` en décades ;
+  familles manuelles possibles), `core/calibration.family_calibration` (`log10(R/R_probe)` par
+  défaut ou `(R − R_probe)/R_probe`, propagation de l'écart-type de la sonde).
+* **UI** : `ui/drt_tabs.py` — Distribution γ(τ), Pics, PFRT, Dual fit, Ajustements, Validité KK,
+  Réplicats, Comparaison des étapes, Suivi des processus ; chaque figure a son expander
+  « ℹ️ Comment lire ce graphique » (`ui/help_texts.py`) et son CSV (`core/drt_views.py`).
+
 ### Étalonnages (`core/calibration.py`)
 
 1. chaque réplicat est normalisé par la moyenne « probe » de **son** électrode :
@@ -208,13 +258,14 @@ Vues : **par électrode** et **regroupé par biomarqueur** (une courbe par bioma
 modes de canal sont traités de même : chaque point (canal, électrode, étape, réplicat) devient
 (concentration, valeur normalisée), puis tout est regroupé par concentration. Courbes v2
 conservées (`legacy_curves`, spectre moyen, |Rct_probe − Rct_c|/Rct_probe et log10 Rct, mode strict).
+v4 : source « famille de processus (dual fit) » (une courbe par famille, voir ci-dessus).
 
 ## 7. Le circuit, le fit et la DRT
 
 | Méthode | Paramètres | Sortie (`fit_results` de chaque spectre) |
 |---|---|---|
 | Fit Orazem, clé `"orazem"` | circuit utilisateur (`fit.circuit`, par défaut un Randles complet à 8 paramètres) ; valeur initiale et bornes par paramètre ; paramètre cible désigné | `FitResult` : `target_param/target_value/target_std` (intra-fit), χ²ᵣ et son intervalle attendu, `fit_diagnostics` (conditionnement, rang, identifiabilité, bornes actives) |
-| DRT, clé `"drt_bayes"` | réglages constants de `drt/engine.py` (justifiés par `drt/VALIDATION_REGLAGES.md`) ; mode `fit.drt.mode` | `FitResult` : γ(τ), Rct du moteur (pic pénultième, ±3 en ln τ — **colonne de contrôle** en v3), `target_std` a posteriori (HMC), `drt_diagnostics` ; puis `core/drt_peak.py` : **Rct_DRT = aire du pic principal** |
+| DRT, clé `"drt_bayes"` (les deux moteurs ; `DRTRecord.engine` dit lequel) | réglages constants de `drt/engine_bayes.py` ou `fit.drt.hybdrt` (justifiés par `drt/VALIDATION_REGLAGES.md`) ; mode `fit.drt.mode` | `FitResult` : γ(τ), Rct du moteur (pic pénultième, ±3 en ln τ — **colonne de contrôle** en v3), `target_std` a posteriori (HMC), `drt_diagnostics` ; puis `core/drt_peak.py` : **Rct_DRT = aire du pic principal** |
 
 Le circuit par défaut (`config/default.yaml`) :
 
@@ -234,16 +285,23 @@ dans [MEASUREMENT_MODEL.md](MEASUREMENT_MODEL.md) ; la DRT dans [DRT_BAYESIENNE.
 
 ---
 
-## 8. Archive .zip (`exports/archive.py`, schéma v3)
+## 8. Archive .zip (`exports/archive.py`, schéma v4)
 
 ```
 experience_<date>.zip
-├── manifest.json        schema_version (3), app_version, expérience, table d'assignation,
+├── manifest.json        schema_version (4 ; 3 encore lisible), app_version, expérience, table d'assignation,
 │                        config (imbriquée et aplatie), fichiers + SHA-256
 ├── data/eis|cv/C<c>_E<e>_<étape>_r<k>.csv     données nettoyées
 └── results/  analysis.json · spectra/<clé>.csv (+ Zfit) · drt/<clé>.csv (τ, γ, IC, zone du pic)
               drt_peaks.csv · fits_randles.csv · cv_features.csv · calibration_eis.csv · calibration_cv.csv
+              v4 : drt_peaks_all.csv · drt_peaks_summary.csv · kk_indicators.csv · optional_status.csv
+                   kk/<clé>.csv · pfrt/<clé>.csv (+ _ensemble) · dual_fit/<clé>_{candidates,processes,gamma}.csv
+                   crosscheck/<clé>.csv · families/<bio>_{processes,stats}.csv · calibration_family.csv
 ```
+
+Les CSV v4 sont des vues : le JSON (`analysis.json`) fait foi et est rechargé à l'identique ;
+chaque CSV est listé dans le manifeste avec son SHA-256. Test : une archive v3 réelle
+(`tests/data/archive_v3_from_main.zip`) reste lisible.
 
 Nombres écrits avec `repr` (aller-retour EXACT). `read_archive` vérifie la version de schéma et
 chaque SHA-256 puis reconstruit expérience, mesures et résultats **sans aucun recalcul** (test :
@@ -258,9 +316,11 @@ supprimés repris ; à nettoyer puis analyser.
 * **PDF** (`exports/report_pdf.py`, `matplotlib.backends.backend_pdf.PdfPages`, backend Agg, A4) :
   `pdf_plan()` liste les pages — garde, CV par canal, Nyquist+Bode par canal, DRT par canal,
   tableau des Rct (paysage, 28 lignes/page), étalonnage EIS par biomarqueur (sources DRT et fit),
-  étalonnage CV, échecs. Figures : `plotting/mpl_plots.py`.
+  étalonnage CV, échecs ; v4 : pages DRT (pics, KK, PFRT, dual fit, comparaison des étapes,
+  familles) produites par `core.report_tables.drt_report_sections`. Figures : `plotting/mpl_plots.py`.
 * **HTML** (`exports/report_html.py`) : fichier autonome, plotly.js embarqué une seule fois,
-  sommaire, mêmes figures Plotly que l'application et mêmes tableaux.
+  sommaire, mêmes figures Plotly que l'application et mêmes tableaux ; v4 : mêmes sections DRT,
+  avec l'aide « Comment lire ce graphique » en `<details>`.
 * La page Export génère chaque fichier **à la demande** puis propose le téléchargement. L'export
   PNG n'existe pas (kaleido inutile).
 
@@ -322,7 +382,7 @@ streamlit run app.py
 ```bash
 python -m pytest tests/ -v                 # tout
 python -m pytest tests/ -m "not slow"      # sans le HMC lent
-python -m compileall app.py setup_drt_bayesien.py core fits drt circuit plotting exports ui tests
+python -m compileall app.py setup_drt_bayesien.py core fits drt circuit plotting exports ui tools tests
 ```
 
 Tests v3 : `test_experiment_model` (modèle, persistance des biomarqueurs, mise à jour simulée),
@@ -331,6 +391,10 @@ Tests v3 : `test_experiment_model` (modèle, persistance des biomarqueurs, mise 
 avant la fin, recalcul DRT), `test_calibration_v3` (3 cas de concentrations, ddof = 1, 1 réplicat,
 CV ΔI/I), `test_archive_v3` (aller-retour exact sans fit, archives corrompues), `test_reports_v3`
 (pages du PDF, figures du HTML, archives v2), `test_ui_pages` (pages en AppTest), `test_app_state`.
+Tests v4 : `test_drt_fitresult_contract` (les deux moteurs), `test_drt_peaks`, `test_kk_indicators`,
+`test_drt_optional`, `test_drt_views`, `test_process_families`, `test_help_texts`,
+`test_archive_v4`, `test_reports_v4`, `test_tools`. Les tests hybrid-drt réels sont ignorés
+(avec la raison) si l'extra `requirements-drt.txt` manque.
 `validate.yml` : job `validate` (Linux), job `drt` (CmdStan réel, tests lents inclus),
 `validate-windows`.
 
