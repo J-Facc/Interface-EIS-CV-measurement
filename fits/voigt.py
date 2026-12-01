@@ -93,3 +93,14 @@ def fit_voigt(freq, Z, tau) -> VoigtFit:
     rms = float(np.sqrt(np.mean(np.abs(Z - Z_fit) ** 2 / np.abs(Z) ** 2)))
     return VoigtFit(R_inf=float(p[0]), L=float(p[1]), R=np.asarray(p[2:], dtype=float), tau=tau,
                     Z_fit=Z_fit, rms_rel=rms)
+
+
+def voigt_impedance(freq, R_inf: float, L: float, R, tau) -> np.ndarray:
+    """Impédance R∞ + jωL + Σ R_j/(1 + jωτ_j) (convention physique) — reconstruction d'un fit
+    enregistré (``fit_voigt``), sans réajustement."""
+    w = 2.0 * np.pi * np.asarray(freq, dtype=float)
+    Z = np.full(w.shape, float(R_inf), dtype=complex) + 1j * w * float(L)
+    for r, t in zip(np.atleast_1d(np.asarray(R, dtype=float)), np.atleast_1d(np.asarray(tau, dtype=float))):
+        if np.isfinite(r) and np.isfinite(t):
+            Z = Z + r / (1.0 + 1j * w * t)
+    return Z

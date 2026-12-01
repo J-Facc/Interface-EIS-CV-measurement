@@ -20,14 +20,13 @@ from core.drt_optional import (CROSSCHECK, DUAL_FIT, OPTIONAL_LABELS, PFRT, Opti
 from core.config import config_to_dict, load_config
 from core.experiment import format_concentration
 from core.pipeline import InvalidAnalysisInput
-from core.report_tables import (drt_rows, dual_fit_tables, failure_rows, group_rows, kk_rows, optional_status_rows,
-                                peak_reproducibility_rows, peak_rows,
-                                peak_summary_rows, rct_rows)
+from core.report_tables import drt_rows, dual_fit_tables, failure_rows, group_rows, optional_status_rows, rct_rows
 from ui import help_texts as H
 from core.results import WEIGHTING_LABELS
-from plotting.eis_plots import drt_peak_figure, fit_nyquist_figure, kk_residuals_figure
+from plotting.eis_plots import drt_peak_figure, fit_nyquist_figure
 from ui import nav
 from core import app_state as S
+from ui import drt_tabs
 from ui.circuit_editor import circuit_editor
 
 RECOMPUTE = "drt_recompute_run"
@@ -136,30 +135,53 @@ def _render_drt_tab(results, config: dict, theme: str) -> None:
             st.warning(m)
     if not any(s.drt is not None for s in eis.spectra.values()) and not eis.drt_mode:
         st.info("La DRT n'a pas été calculée (désactivée dans les réglages ou moteur indisponible).")
+    with st.expander(H.DRT_GUIDE["title"]):
+        st.markdown(H.how_to_read_markdown(H.DRT_GUIDE))
     st.caption("Rct_DRT = aire du pic PRINCIPAL de γ(τ) (le plus haut dans la fenêtre τ de "
                "`fit.drt.tau_window`), intégrée entre les minima qui l'encadrent. La colonne « moteur » "
                "(pic pénultième ±3 en ln τ) reste affichée à titre de contrôle.")
     ce = _electrode_picker(results, "drt_elec")
     if ce is not None:
         gs = _groups_of(results, ce)
-        sel = st.multiselect("Étapes", [g.key for g in gs], default=[g.key for g in gs],
-                             format_func=lambda k: _group_label(eis.groups[k]), key=f"drt_steps_{ce}")
-        show = st.radio("Spectres", ["moyennes", "réplicats", "tous"], horizontal=True, key="drt_show")
-        items = []
-        for k in sel:
-            for sp in eis.group_spectra(k):
-                if (show == "moyennes" and not sp.is_mean) or (show == "réplicats" and sp.is_mean):
-                    continue
-                items.append((f"{eis.groups[k].step} {sp.label}", sp.drt))
-        if any(d is not None for _, d in items):
-            st.plotly_chart(drt_peak_figure(items, title=f"DRT — canal {ce[0]}, électrode {ce[1]}",
-                                            theme_mode=theme), width="stretch", key="drt_fig")
+        with st.expander("Vue d'ensemble : toutes les étapes de l'électrode (pic principal, Rct_DRT)"):
+            sel = st.multiselect("Étapes", [g.key for g in gs], default=[g.key for g in gs],
+                                 format_func=lambda k: _group_label(eis.groups[k]), key=f"drt_steps_{ce}")
+            show = st.radio("Spectres", ["moyennes", "réplicats", "tous"], horizontal=True, key="drt_show")
+            items = []
+            for k in sel:
+                for sp in eis.group_spectra(k):
+                    if (show == "moyennes" and not sp.is_mean) or (show == "réplicats" and sp.is_mean):
+                        continue
+                    items.append((f"{eis.groups[k].step} {sp.label}", sp.drt))
+            if any(d is not None for _, d in items):
+                st.plotly_chart(drt_peak_figure(items, title=f"DRT — canal {ce[0]}, électrode {ce[1]}",
+                                                theme_mode=theme), width="stretch", key="drt_fig")
+        if st.session_state.get(EXTRAS) is not None:
+            _progress_fragment(EXTRAS, "Calculs optionnels")
+        for k, errs in (st.session_state.pop("_extras_errors", None) or {}).items():
+            for kind, msg in errs.items():
+                st.error(f"« {k} » — {OPTIONAL_LABELS.get(kind, kind)} en échec : {msg}")
+        drt_tabs.render(results, config, theme, [g.key for g in gs],
+                        launch=lambda kinds, keys: _launch_extras(results, config, kinds, keys),
+                        busy=_busy(), group_label=_group_label)
     st.markdown("**Diagnostics par spectre**")
     st.dataframe(pd.DataFrame(drt_rows(results)), hide_index=True, width="stretch")
     if ce is not None:
-        _render_peaks(results, config, ce)
         _render_optional(results, config, ce)
     _render_recompute(results, config)
+
+
+def _busy() -> bool:
+    return any(st.session_state.get(k) is not None for k in (EXTRAS, RECOMPUTE, S.ANALYSIS_RUN))
+
+
+def _launch_extras(results, config: dict, kinds: list, keys: list) -> None:
+    try:
+        st.session_state[EXTRAS] = DRTExtrasRun(results, keys, config, kinds)
+    except InvalidAnalysisInput as exc:
+        st.error(str(exc))
+    else:
+        st.rerun()
 
 
 def _render_optional(results, config: dict, ce) -> None:
@@ -200,19 +222,10 @@ def _render_optional(results, config: dict, ce) -> None:
         st.caption(f"{len(keys)} spectre(s) — durée estimée ≈ {est:.0f} s "
                    f"({min(workers, max(1, len(keys)))} processus ; mesurée dans la session dès le premier calcul). "
                    "Un calcul en échec n'arrête ni les autres calculs du spectre, ni les autres spectres.")
-        busy = any(st.session_state.get(k) is not None for k in (EXTRAS, RECOMPUTE, S.ANALYSIS_RUN))
-        if st.button("Lancer les calculs optionnels", disabled=not kinds or not keys or busy, key="opt_go"):
-            try:
-                st.session_state[EXTRAS] = DRTExtrasRun(results, keys, config, kinds)
-            except InvalidAnalysisInput as exc:
-                st.error(str(exc))
-            else:
-                st.rerun()
-        if st.session_state.get(EXTRAS) is not None:
-            _progress_fragment(EXTRAS, "Calculs optionnels")
-        for k, errs in (st.session_state.pop("_extras_errors", None) or {}).items():
-            for kind, msg in errs.items():
-                st.error(f"« {k} » — {OPTIONAL_LABELS.get(kind, kind)} en échec : {msg}")
+        if st.button("Lancer les calculs optionnels", disabled=not kinds or not keys or _busy(), key="opt_go"):
+            _launch_extras(results, config, kinds, keys)
+        st.caption("La progression et les échecs s'affichent au-dessus des sous-onglets ; les résultats "
+                   "dans les sous-onglets PFRT et Dual fit.")
         shown = [s.key for g in gs for s in eis.group_spectra(g.key)]
         status = optional_status_rows(results, shown)
         if any(r["PFRT"] != "—" or r["Dual fit"] != "—" or r["Recoupement bayes_drt2"] != "—" for r in status):
@@ -229,40 +242,6 @@ def _render_optional(results, config: dict, ce) -> None:
                 with st.expander("Glossaire du dual fit"):
                     st.dataframe(pd.DataFrame(H.glossary_rows({**H.DUAL_CANDIDATE_GLOSSARY, **H.DUAL_PROCESS_GLOSSARY})),
                                  hide_index=True, width="stretch")
-
-
-def _render_peaks(results, config: dict, ce) -> None:
-    """Pics de γ(τ) d'un groupe : table, résumé (R_pol, fit RC), reproductibilité entre réplicats."""
-    eis = results.eis
-    gs = _groups_of(results, ce)
-    if not gs:
-        return
-    st.markdown("**Pics de γ(τ)** — tous les pics, bornes d'intégration, R de chaque pic, fit RC")
-    gk = st.selectbox("Groupe", [g.key for g in gs], format_func=lambda k: _group_label(eis.groups[k]),
-                      key=f"peaks_group_{ce}")
-    keys = [s.key for s in eis.group_spectra(gk)]
-    rows = peak_rows(results, keys)
-    if not rows:
-        st.info("Aucune table de pics pour ce groupe (DRT non calculée, ou résultats antérieurs à "
-                "l'analyse des pics : relancer l'analyse ou recalculer la DRT).")
-        return
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-    st.dataframe(pd.DataFrame(peak_summary_rows(results, keys)), hide_index=True, width="stretch")
-    with st.expander(H.PEAKS_HOW_TO_READ["title"]):
-        st.markdown(H.how_to_read_markdown(H.PEAKS_HOW_TO_READ))
-        st.dataframe(pd.DataFrame(H.glossary_rows({**H.PEAK_GLOSSARY, **H.OPTIONAL_PEAK_GLOSSARY,
-                                                   **H.PEAK_TABLE_SUMMARY_GLOSSARY})),
-                     hide_index=True, width="stretch")
-    tol = float(((config.get("fit") or {}).get("drt") or {}).get("peaks", {}).get("match_tol_dec", 0.30))
-    rep = peak_reproducibility_rows(results, gk, tol)
-    st.markdown("**Reproductibilité des pics entre réplicats** (pics de la moyenne retrouvés dans chaque réplicat)")
-    if rep:
-        st.dataframe(pd.DataFrame(rep), hide_index=True, width="stretch")
-    else:
-        st.caption("Indisponible : pas de DRT du spectre moyen, ou aucun pic.")
-    with st.expander(H.REPRODUCIBILITY_HOW_TO_READ["title"]):
-        st.markdown(H.how_to_read_markdown(H.REPRODUCIBILITY_HOW_TO_READ))
-        st.dataframe(pd.DataFrame(H.glossary_rows(H.REPRODUCIBILITY_GLOSSARY)), hide_index=True, width="stretch")
 
 
 def _render_recompute(results, config: dict) -> None:
@@ -287,27 +266,6 @@ def _render_recompute(results, config: dict) -> None:
             _progress_fragment(RECOMPUTE, "Recalcul DRT")
         for k, msg in (st.session_state.pop("_recompute_errors", None) or {}).items():
             st.error(f"DRT de « {k} » non recalculée : {msg}")
-
-
-def _render_kk(results, gk: str, sp, theme: str) -> None:
-    """Validité KK d'un spectre : indicateurs Lin-KK du groupe et graphique des résidus du spectre."""
-    st.markdown("**Validité Kramers-Kronig** — verdict unique du dépôt + indicateurs Lin-KK (information)")
-    keys = [s.key for s in results.eis.group_spectra(gk)]
-    st.dataframe(pd.DataFrame(kk_rows(results, keys)), hide_index=True, width="stretch")
-    d = sp.kk_details or {}
-    if d.get("res_re_pct") is not None:
-        verdict = {True: "verdict : conforme", False: "verdict : NON conforme"}.get(sp.kk_conform, "verdict : —")
-        st.plotly_chart(kk_residuals_figure(sp.f, d["res_re_pct"], d["res_im_pct"], M=d.get("M"), mu=d.get("mu"),
-                                            rms_pct=d.get("rms_pct"), max_pct=d.get("max_pct"), verdict=verdict,
-                                            title=f"{sp.key} — résidus Kramers-Kronig", theme_mode=theme),
-                        width="stretch", key="kk_res_fig")
-    elif d.get("error"):
-        st.caption(d["error"])
-    else:
-        st.caption("Indicateurs Lin-KK absents (résultats antérieurs : relancer l'analyse).")
-    with st.expander(H.KK_HOW_TO_READ["title"]):
-        st.markdown(H.how_to_read_markdown(H.KK_HOW_TO_READ))
-        st.dataframe(pd.DataFrame(H.glossary_rows(H.KK_GLOSSARY)), hide_index=True, width="stretch")
 
 
 def _render_recompute_hybdrt(results, config: dict, ok: bool, why) -> None:
@@ -352,7 +310,8 @@ def _render_rct_tab(results, theme: str) -> None:
         (st.warning if g.status != "failed" else st.error)(g.message)
     if g.kk_state == "non conforme":
         st.warning(f"⚠️ Verdict Kramers-Kronig non conforme (signalé, non exclu) : {g.kk_message}")
-    _render_kk(results, gk, sp, theme)
+    st.caption("Validité Kramers-Kronig de ce spectre (verdict, indicateurs, résidus) : onglet DRT, "
+               "sous-onglet « Validité KK ».")
     if sp.fit is None:
         st.error(f"Aucun fit pour ce spectre : {sp.fit_error or 'non calculé'}")
         return
