@@ -1,4 +1,4 @@
-"""Archive .zip rechargeable (schéma v3) — écriture et lecture, aucun import Streamlit.
+"""Archive .zip rechargeable (schéma v4 ; relit aussi le v3) — écriture et lecture, aucun import Streamlit.
 
 Contenu (lisible hors de l'application : JSON + CSV) ::
 
@@ -15,7 +15,18 @@ Contenu (lisible hors de l'application : JSON + CSV) ::
         ├── fits_randles.csv     tous les paramètres du fit + χ²ᵣ + Rct_DRT
         ├── cv_features.csv      courants de pic, I_probe, ΔI/I
         ├── calibration_eis.csv  points moyens, écarts-types, n, régressions (sources DRT et fit)
-        └── calibration_cv.csv
+        ├── calibration_cv.csv
+        │   ── v4 (CSV LISIBLES ; la source du rechargement reste analysis.json, exacte) ──
+        ├── drt_peaks_all.csv    tous les pics de chaque DRT (bornes, R, C, fit RC, PFRT_p…)
+        ├── drt_peaks_summary.csv  par spectre : méthode, R_pol, part hors pics, fit RC
+        ├── kk_indicators.csv    verdict KK et indicateurs Lin-KK (M, µ, RMS %, max %)
+        ├── kk/<clé>.csv         résidus Lin-KK en % de |Z|
+        ├── optional_status.csv  calculs optionnels faits / en échec, par spectre
+        ├── pfrt/<clé>.csv · pfrt/<clé>_ensemble.csv     PFRT et ensemble (si calculé)
+        ├── dual_fit/<clé>_candidates.csv · _processes.csv · _gamma.csv   dual fit (si calculé)
+        ├── crosscheck/<clé>.csv  DRT bayes_drt2 du recoupement (si calculé)
+        ├── families/<biomarqueur>_processes.csv · _stats.csv   familles de processus (si dual fit)
+        └── calibration_family.csv  étalonnage par famille (deux grandeurs, deux vues)
 
 Les nombres sont écrits avec ``repr`` (17 chiffres significatifs) : l'aller-retour est EXACT.
 :func:`read_archive` vérifie la version de schéma et chaque SHA-256, puis reconstruit
@@ -43,11 +54,20 @@ from core.calibration import (
     cv_calibration,
     eis_calibration,
 )
+from core.calibration import FAMILY_QUANTITIES, family_calibration
+from core.drt_optional import CROSSCHECK, DUAL_FIT, PFRT, OptionalSettings
+from core.drt_views import dual_view
 from core.experiment import KIND_EIS, Experiment, Measurement, sort_measurements
+from core.process_families import FamilySettings, entry_rows, family_stats, track_families
 from core.report_tables import (
     calibration_level_rows,
     calibration_regression_rows,
     cv_rows,
+    dual_fit_tables,
+    kk_rows,
+    optional_status_rows,
+    peak_rows,
+    peak_summary_rows,
     rct_rows,
 )
 from core.results import (
@@ -61,7 +81,7 @@ from core.results import (
     SpectrumRecord,
     _jsonable,
 )
-from core.version import APP_VERSION, ARCHIVE_SCHEMA_VERSION
+from core.version import APP_VERSION, ARCHIVE_SCHEMA_VERSION, READABLE_ARCHIVE_SCHEMAS
 
 MANIFEST = "manifest.json"
 ANALYSIS_JSON = "results/analysis.json"
@@ -165,6 +185,73 @@ def _calibration_tables(results: AnalysisResults, experiment: Experiment) -> tup
     return eis_rows, cv_rows_
 
 
+def _safe(name: str) -> str:
+    return "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in str(name))
+
+
+def _v4_files(results: AnalysisResults, experiment: Experiment) -> dict:
+    """CSV lisibles des données v4 (pics, KK, calculs optionnels, familles, étalonnage par famille).
+
+    Rien n'est recalculé de la DRT ni des fits : tables de ``core.report_tables``, vues de
+    ``core.drt_views`` et familles de ``core.process_families`` (arithmétique sur les enregistrements).
+    """
+    eis = results.eis
+    config = results.config or {}
+    opt = OptionalSettings.from_config(config)
+    out = {"results/drt_peaks_all.csv": _rows_csv(peak_rows(results)),
+           "results/drt_peaks_summary.csv": _rows_csv(peak_summary_rows(results)),
+           "results/kk_indicators.csv": _rows_csv(kk_rows(results)),
+           "results/optional_status.csv": _rows_csv(optional_status_rows(results))}
+    for key, sp in sorted(eis.spectra.items()):
+        d = sp.kk_details or {}
+        if d.get("res_re_pct") is not None:
+            out[f"results/kk/{key}.csv"] = _columns_csv({"f_Hz": sp.f, "res_re_pct": d["res_re_pct"],
+                                                         "res_im_pct": d["res_im_pct"]})
+        if sp.drt is None:
+            continue
+        ex = sp.drt.extras
+        if isinstance(ex.get(PFRT), dict):
+            p = ex[PFRT]                         # champs absents (résultat partiel) : colonnes omises
+            out[f"results/pfrt/{key}.csv"] = _columns_csv({"tau_s": p.get("tau"), "PFRT_prob": p.get("curve_abs"),
+                                                           "PFRT_rel": p.get("curve_norm"),
+                                                           "gamma_base_Ohm": p.get("gamma_base")})
+            if p.get("ensemble"):
+                ens = {"tau_s": p.get("tau_ensemble") or p.get("tau")}
+                for f, w, g in zip(p.get("factors") or [], p.get("weights_rel") or [], p["ensemble"]):
+                    ens[f"gamma_factor{f!r}_weight{w!r}_Ohm"] = g
+                out[f"results/pfrt/{key}_ensemble.csv"] = _columns_csv(ens)
+        if isinstance(ex.get(DUAL_FIT), dict):
+            cand, procs = dual_fit_tables(results, key, opt)
+            out[f"results/dual_fit/{key}_candidates.csv"] = _rows_csv(cand)
+            out[f"results/dual_fit/{key}_processes.csv"] = _rows_csv(procs)
+            v = dual_view(sp, opt)
+            if v is not None:
+                out[f"results/dual_fit/{key}_gamma.csv"] = _columns_csv(
+                    {k: c for k, c in v["columns"].items() if k not in ("Q", "B_bic", "B_lml", "B_lml-bic")})
+        if isinstance(ex.get(CROSSCHECK), dict) and ex[CROSSCHECK].get("tau"):
+            c = ex[CROSSCHECK]
+            out[f"results/crosscheck/{key}.csv"] = _columns_csv({"tau_s": c["tau"], "gamma_bayes_drt2_Ohm": c["gamma"]})
+    fset = FamilySettings.from_config(config)
+    cal_rows = []
+    for bio in sorted({ch.biomarker for ch in experiment.channels}):
+        tr = track_families(results, experiment, bio, fset, opt)
+        if not tr.families:
+            continue
+        out[f"results/families/{_safe(bio)}_processes.csv"] = _rows_csv(entry_rows(tr))
+        out[f"results/families/{_safe(bio)}_stats.csv"] = _rows_csv(family_stats(tr, results))
+        for quantity in FAMILY_QUANTITIES:
+            for view in (VIEW_BIOMARKER, VIEW_ELECTRODE):
+                curves = family_calibration(results, experiment, tr, quantity, view)
+                reg = {r["Courbe"]: r for r in calibration_regression_rows(curves)}
+                for r in calibration_level_rows(curves):
+                    g = reg[r["Courbe"]]
+                    cal_rows.append({"Vue": view, **r, "Pente a": g["Pente a"], "Ordonnée b": g["Ordonnée b"],
+                                     "R²": g["R²"], "p-value": g["p-value"]})
+    if cal_rows:
+        out["results/calibration_family.csv"] = _rows_csv(cal_rows)
+    return out
+
+
 def write_archive(experiment: Experiment, measurements: list, results: Optional[AnalysisResults] = None,
                   config: Optional[dict] = None) -> bytes:
     """Archive .zip complète (données nettoyées + résultats s'il y en a)."""
@@ -200,6 +287,7 @@ def write_archive(experiment: Experiment, measurements: list, results: Optional[
         cal_eis, cal_cv = _calibration_tables(results, experiment)
         files["results/calibration_eis.csv"] = _rows_csv(cal_eis)
         files["results/calibration_cv.csv"] = _rows_csv(cal_cv)
+        files.update(_v4_files(results, experiment))
         analysis = {
             "computed_at": results.computed_at, "app_version": results.app_version, "config": results.config,
             "circuit": eis.circuit, "drt_mode": eis.drt_mode, "drt_messages": eis.drt_messages,
@@ -278,15 +366,15 @@ def read_archive(zip_bytes: bytes) -> tuple:
     with zf:
         names = set(zf.namelist())
         if MANIFEST not in names:
-            raise ArchiveError("Archive sans manifest.json : ce n'est pas une archive EIS Analyzer v3.")
+            raise ArchiveError("Archive sans manifest.json : ce n'est pas une archive EIS Analyzer (v3 ou v4).")
         try:
             manifest = json.loads(zf.read(MANIFEST).decode("utf-8"))
         except (ValueError, UnicodeDecodeError) as exc:
             raise ArchiveError(f"manifest.json illisible ({exc}).") from exc
         version = manifest.get("schema_version")
-        if version != ARCHIVE_SCHEMA_VERSION:
-            raise ArchiveError(f"Version de schéma d'archive inconnue : {version!r} (cette application lit la "
-                               f"version {ARCHIVE_SCHEMA_VERSION}).")
+        if version not in READABLE_ARCHIVE_SCHEMAS:
+            raise ArchiveError(f"Version de schéma d'archive inconnue : {version!r} (cette application lit les "
+                               f"versions {', '.join(map(str, READABLE_ARCHIVE_SCHEMAS))}).")
         blobs = {}
         for entry in manifest.get("files") or []:
             path = entry.get("path")

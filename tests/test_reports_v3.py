@@ -19,6 +19,9 @@ def session():
     return build_session()
 
 
+_V4_KINDS = ("peaks", "kk", "pfrt", "dual", "comparison", "families", "cal_family")
+
+
 def _pages(pdf: bytes) -> int:
     return len(re.findall(rb"/Type\s*/Page[^s]", pdf))
 
@@ -28,7 +31,7 @@ def test_pdf_opens_and_has_the_planned_pages(session):
     pdf = build_pdf(exp, ms, res)
     assert pdf.startswith(b"%PDF") and pdf.rstrip().endswith(b"%%EOF")
     plan = pdf_plan(exp, ms, res)
-    kinds = [k for k, _ in plan]
+    kinds = [k for k, _ in plan if k not in _V4_KINDS]        # pages v4 : tests/test_reports_v4.py
     # garde, CV (1 canal), EIS (2 canaux), DRT (2), Rct (2 pages), étalonnage EIS (2 biomarqueurs), CV, échecs
     assert kinds == ["cover", "cv", "eis", "eis", "drt", "drt", "rct", "rct", "cal_eis", "cal_eis", "cal_cv",
                      "failures"]
@@ -56,7 +59,9 @@ def test_html_is_standalone_and_contains_the_expected_figures(session):
     assert page.count("* plotly.js v") == 1                    # … et une seule fois
     n_figs = page.count("Plotly.newPlot")
     # CV : 2 ; EIS : (2 + 1 électrodes) × (Nyquist + Bode) = 6 ; DRT : 3 ; étalonnage EIS : 2 sources × 2 ; CV : 1
-    assert n_figs == 2 + 6 + 3 + 4 + 1
+    # (+ figures de l'analyse DRT v4 : décomptées dans tests/test_reports_v4.py)
+    from tests.test_reports_v4 import v4_figure_count
+    assert n_figs == 2 + 6 + 3 + 4 + 1 + v4_figure_count(exp, res)
     for sid in ("experience", "cv-c1", "eis-c1", "eis-c2", "drt-c1", "rct", "cal-eis", "cv-features", "cal-cv",
                 "echecs"):
         assert f'id="{sid}"' in page and f'href="#{sid}"' in page

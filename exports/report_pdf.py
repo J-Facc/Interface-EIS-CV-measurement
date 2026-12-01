@@ -6,6 +6,9 @@ Pages, dans l'ordre (:func:`pdf_plan`) :
 2. CV par canal (électrodes 1 et 2) ;
 3. Nyquist + Bode par canal ;
 4. DRT par canal (spectres moyens, pic principal et zone intégrée) ;
+4bis. analyse DRT v4, UNIQUEMENT si les résultats existent (``core.report_tables.drt_report_sections``) :
+   pics des spectres moyens par électrode, résidus Kramers-Kronig, PFRT et dual fit des spectres
+   où ils ont été calculés, comparaison des étapes, familles de processus, étalonnage par famille ;
 5. tableau des Rct (paysage, 28 lignes par page) ;
 6. étalonnage EIS (une page par biomarqueur : sources DRT et fit) ;
 7. étalonnage CV ;
@@ -29,13 +32,20 @@ from matplotlib.backends.backend_pdf import PdfPages  # noqa: E402
 from core.calibration import SOURCE_DRT, SOURCE_FIT, SOURCE_LABELS, VIEW_BIOMARKER, cv_calibration, eis_calibration  # noqa: E402
 from core.display import cv_display_groups, eis_display_groups  # noqa: E402
 from core.experiment import KIND_CV, KIND_EIS, MODE_LABELS, step_sort_key  # noqa: E402
-from core.report_tables import failure_rows, param_names, rct_rows  # noqa: E402
+from core.calibration import FAMILY_QUANTITIES, VIEW_BIOMARKER as _VB, family_calibration  # noqa: E402
+from core.drt_comparison import comparison_view, dispersion_view, family_steps_view  # noqa: E402
+from core.drt_optional import OptionalSettings  # noqa: E402
+from core.drt_views import dual_view, kk_view, peaks_view, pfrt_view  # noqa: E402
+from core.process_families import FamilySettings, track_families  # noqa: E402
+from core.report_tables import drt_report_sections, dual_fit_tables, failure_rows, param_names, rct_rows  # noqa: E402
 from core.version import APP_VERSION  # noqa: E402
 from plotting import mpl_plots as mp  # noqa: E402
 
 A4 = (8.27, 11.69)
 A4_LANDSCAPE = (11.69, 8.27)
 RCT_ROWS_PER_PAGE = 28
+#: Spectres moyens (étapes) par page pour les pics et les résidus KK.
+STEPS_PER_PAGE = 6
 
 
 def _channels_with(measurements, kind) -> list:
@@ -55,6 +65,12 @@ def pdf_plan(experiment, measurements, results) -> list:
     plan += [("eis", ch) for ch in _channels_with(measurements, KIND_EIS)]
     plan += [("drt", ch) for ch in _channels_with_drt(results)]
     if results is not None:
+        for kind, arg in drt_report_sections(results, experiment):
+            if kind in ("peaks", "kk"):
+                n = len(_means_of(results, arg, kind))
+                plan += [(kind, (arg, i)) for i in range(0, n, STEPS_PER_PAGE)]
+            else:
+                plan.append((kind, arg))
         rows = rct_rows(results)
         plan += [("rct", i) for i in range(0, len(rows), RCT_ROWS_PER_PAGE)] or []
         bios = sorted({c.biomarker for c in eis_calibration(results, experiment, SOURCE_FIT, VIEW_BIOMARKER)})
@@ -64,6 +80,95 @@ def pdf_plan(experiment, measurements, results) -> list:
         if results.failures:
             plan.append(("failures", None))
     return plan
+
+
+def _means_of(results, ce, kind) -> list:
+    sps = sorted((s for s in results.eis.spectra.values() if s.is_mean and (s.channel_id, s.electrode) == tuple(ce)),
+                 key=lambda s: step_sort_key(s.step))
+    if kind == "peaks":
+        return [s for s in sps if s.drt is not None and s.drt.peaks is not None and s.drt.peaks.rows]
+    return [s for s in sps if (s.kk_details or {}).get("res_re_pct") is not None]
+
+
+def _tracking(results, experiment, bio):
+    cfg = results.config or {}
+    return track_families(results, experiment, bio, FamilySettings.from_config(cfg), OptionalSettings.from_config(cfg))
+
+
+def _save(pdf, fig) -> None:
+    fig.tight_layout(rect=(0, 0, 1, 0.96))
+    pdf.savefig(fig)
+    plt.close(fig)
+
+
+def _drt_v4_page(pdf, kind, arg, experiment, results) -> None:
+    """Pages de l'analyse DRT v4 (voir ``core.report_tables.drt_report_sections``)."""
+    opt = OptionalSettings.from_config(results.config or {})
+    if kind in ("peaks", "kk"):
+        (ch, el), start = arg
+        sps = _means_of(results, (ch, el), kind)[start:start + STEPS_PER_PAGE]
+        fig, axes = plt.subplots(3, 2, figsize=A4, squeeze=False)
+        what = "Pics de γ(τ)" if kind == "peaks" else "Résidus Kramers-Kronig (Lin-KK)"
+        fig.suptitle(f"{what} — canal {ch}, électrode {el} (spectres moyens)", fontsize=11)
+        for ax, sp in zip(axes.flat, sps):
+            if kind == "peaks":
+                mp.peaks_area_axes(ax, peaks_view(sp), sp.step)
+            else:
+                mp.kk_residuals_axes(ax, kk_view(sp), sp.step)
+        for ax in list(axes.flat)[len(sps):]:
+            ax.set_visible(False)
+        _save(pdf, fig)
+    elif kind == "pfrt":
+        sp = results.eis.spectra[arg]
+        v = pfrt_view(sp)
+        fig, (a1, a2) = plt.subplots(2, 1, figsize=A4)
+        fig.suptitle(f"PFRT d'ensemble — {arg}", fontsize=11)
+        mp.pfrt_axes(a1, v)
+        mp.pfrt_ensemble_axes(a2, v)
+        _save(pdf, fig)
+    elif kind == "dual":
+        sp = results.eis.spectra[arg]
+        v = dual_view(sp, opt)
+        fig = plt.figure(figsize=A4)
+        fig.suptitle(f"Dual fit — {arg}", fontsize=11)
+        a1, a2, a3 = fig.add_subplot(3, 1, 1), fig.add_subplot(3, 1, 2), fig.add_subplot(3, 1, 3)
+        mp.bayes_factors_axes(a1, v)
+        mp.dual_decomposition_axes(a2, v)
+        _c, procs = dual_fit_tables(results, arg, opt)
+        cols = ["Process", "tau0_s", "R_Ohm", "R_fraction_pct", "C_F", "alpha_asymmetry", "beta_broadening",
+                "near_ideal_RC", "inside_measured_range"]
+        mp.table_axes(a3, procs, cols, title="Processus du meilleur modèle", fontsize=6)
+        _save(pdf, fig)
+    elif kind == "comparison":
+        ch, el = arg
+        bio = next((c.biomarker for c in experiment.channels if c.id == ch), "")
+        v = comparison_view(results, ch, el, tracking=_tracking(results, experiment, bio))
+        fig, (a1, a2) = plt.subplots(2, 1, figsize=A4)
+        fig.suptitle(f"Comparaison des étapes — canal {ch}, électrode {el}", fontsize=11)
+        mp.comparison_normalized_axes(a1, v)
+        mp.drt_map_axes(a2, v)
+        _save(pdf, fig)
+    elif kind == "families":
+        bio, ch, el = arg
+        tr = _tracking(results, experiment, bio)
+        fig = plt.figure(figsize=A4)
+        fig.suptitle(f"Familles de processus — {bio}, canal {ch}, électrode {el}", fontsize=11)
+        a1 = fig.add_subplot(2, 1, 1)
+        a2, a3 = fig.add_subplot(2, 2, 3), fig.add_subplot(2, 2, 4)
+        dv = dispersion_view(results, tr, ch, el, opt)
+        if dv is not None:
+            mp.dispersion_axes(a1, dv)
+        sv = family_steps_view(results, tr, ch, el)
+        if sv is not None:
+            mp.family_steps_axes(a2, a3, sv)
+        _save(pdf, fig)
+    elif kind == "cal_family":
+        tr = _tracking(results, experiment, arg)
+        fig, axes = plt.subplots(2, 1, figsize=A4)
+        for ax, (q, label) in zip(axes, FAMILY_QUANTITIES.items()):
+            mp.calibration_axes(ax, family_calibration(results, experiment, tr, q, _VB),
+                                f"Étalonnage par famille de processus — {arg}", label)
+        _save(pdf, fig)
 
 
 def _cover(pdf, experiment, measurements, results) -> None:
@@ -106,7 +211,9 @@ def _per_electrode(pdf, title, draw, n_rows=1) -> None:
 
 
 def _page(pdf, kind, arg, experiment, measurements, results) -> None:
-    if kind == "cover":
+    if kind in ("peaks", "kk", "pfrt", "dual", "comparison", "families", "cal_family"):
+        _drt_v4_page(pdf, kind, arg, experiment, results)
+    elif kind == "cover":
         _cover(pdf, experiment, measurements, results)
     elif kind == "cv":
         def draw(el, axs):

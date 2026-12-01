@@ -88,7 +88,7 @@ def test_archive_layout_and_manifest(session):
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         names = set(zf.namelist())
         man = json.loads(zf.read(MANIFEST))
-    assert man["schema_version"] == 3 and man["app_version"] and man["experiment"]["name"] == "essai"
+    assert man["schema_version"] == 4 and man["app_version"] and man["experiment"]["name"] == "essai"
     assert "fit.drt.tau_window" in man["config_flat"]
     for p in ("data/eis/C1_E1_probe_r1.csv", "data/cv/C1_E2_conc_3_r1.csv", "results/fits_randles.csv",
               "results/cv_features.csv", "results/calibration_eis.csv", "results/calibration_cv.csv",
