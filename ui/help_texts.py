@@ -236,3 +236,206 @@ OPTIONAL_HOW_TO_READ = {
     ],
 }
 
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Onglet DRT : guide global et un menu par figure (clés de FIGURE_HELP = figures des sous-onglets)
+# ─────────────────────────────────────────────────────────────────────────────
+
+DRT_GUIDE = {
+    "title": "📘 Guide de lecture de la DRT",
+    "sections": [
+        ("τ et γ",
+         "La distribution des temps de relaxation (DRT) décompose l'impédance en une infinité de "
+         "processus RC élémentaires : Z(ω) = R∞ + ∫ γ(ln τ) / (1 + jωτ) d ln τ. L'axe horizontal est "
+         "le temps de relaxation τ (s, échelle log ; f = 1/(2πτ)), l'axe vertical γ (Ω) dit combien de "
+         "résistance relaxe autour de chaque τ."),
+        ("Une aire est une résistance",
+         "R = ∫ γ d ln τ : l'aire sous γ entre deux τ est la résistance des processus de cette plage. "
+         "L'aire totale est R_pol, la résistance de polarisation (≈ Re(Z) basse fréquence − Re(Z) haute "
+         "fréquence quand le spectre se referme). La HAUTEUR d'un pic, elle, dépend aussi de sa largeur."),
+        ("Fenêtre mesurée",
+         "Seuls les τ entre 1/(2π f_max) et 1/(2π f_min) sont contraints par les mesures. Au-delà "
+         "(zones grisées), γ est extrapolée par la régularisation : un pic qui s'y trouve n'est pas "
+         "une mesure."),
+        ("Pics et épaulements",
+         "Chaque pic correspond à un processus (transfert de charge, diffusion, couche…). Un épaulement "
+         "(un pic sans maximum propre, collé à un autre) est un processus voisin ; hybrid-drt le détecte "
+         "dans la courbure de γ."),
+        ("Pseudo-pics",
+         "Une DRT est un problème mal posé : la régularisation peut créer des oscillations, élargir un "
+         "RC idéal, ou couper un arc dispersé (CPE) en plusieurs pics. Les outils PFRT, dual fit et la "
+         "comparaison des réplicats servent à séparer les vrais processus des artefacts."),
+    ],
+}
+
+FIGURE_HELP = {
+    "drt": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "γ(τ) du spectre choisi, avec sa bande de crédibilité à 95 % "
+             "(hybrid-drt, ou bayes_drt2 en mode sample) ; zones grisées hors de la fenêtre mesurée."),
+            ("Comment il est calculé", "hybrid-drt : modèle bayésien hiérarchique (QPHB), grille de 2000 τ "
+             "prolongée d'une décade de part et d'autre de la fenêtre mesurée ; bande = quantiles 2,5–97,5 % "
+             "de l'approximation gaussienne a posteriori, ramenée à 0 sous la contrainte γ ≥ 0. bayes_drt2 : "
+             "MAP (optimize) ou HMC (sample)."),
+            ("Comment le lire", "Chaque pic est un processus ; son aire est sa résistance. Une bande étroite "
+             "= γ bien contrainte par les données."),
+            ("Ce qu'il faut surveiller", "Pics dans les zones grisées (extrapolés) ; bande très large autour "
+             "d'un pic (pic peu contraint) ; oscillations régulières (sur-ajustement du bruit)."),
+            ("Limites", "La bande ne reflète que l'incertitude du modèle, pas un biais de la régularisation ; "
+             "en mode optimize de bayes_drt2, il n'y a pas de bande."),
+        ],
+    },
+    "peaks": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "La DRT avec l'aire attribuée à chaque pic colorée, la position de "
+             "chaque pic en pointillé et sa résistance R dans la légende."),
+            ("Comment il est calculé", "Voir « Comment lire la table des pics » : positions par la courbure "
+             "(hybrid-drt) ou par maxima, bornes à la vallée, au point de plus forte courbure (épaulement) ou "
+             "à 1 % de la hauteur côté extérieur ; R = ∫ γ d ln τ entre les bornes."),
+            ("Comment le lire", "Les aires colorées additionnées + la partie blanche (hors pics) = R_pol, rappelé "
+             "dans le titre."),
+            ("Ce qu'il faut surveiller", "Un arc large découpé en plusieurs couleurs voisines : c'est souvent UN "
+             "processus dispersé (additionner leurs R, ou fit.drt.peaks.method = maxima)."),
+            ("Limites", "Le partage de l'aire entre pics qui se recouvrent est une convention."),
+        ],
+    },
+    "pfrt": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "La DRT (axe gauche) et le PFRT (axe droit) : pour chaque τ, la "
+             "probabilité qu'un pic s'y trouve. Option : PFRT relatif (maximum ramené à 1, classement seul)."),
+            ("Comment il est calculé", "Ensemble de 11 DRT hybrid-drt dont la régularisation va de ×0,1 à ×10, "
+             "pondérées par leur probabilité a posteriori ; dans chacune, pics trouvés dans la courbure et "
+             "probabilisés par l'incertitude ; PFRT = moyenne pondérée (Huang et al.)."),
+            ("Comment le lire", "Un pic de la DRT sous un PFRT proche de 1 est robuste ; un pic sous un PFRT "
+             "faible est probablement un artefact (bruit, régularisation)."),
+            ("Ce qu'il faut surveiller", "Des pics du PFRT là où la DRT n'en montre pas (épaulements) ; un "
+             "PFRT faible sur un pic utilisé pour l'étalonnage."),
+            ("Limites", "Probabilité conditionnelle au modèle (forme de la régularisation, structure "
+             "d'erreur) ; la DRT n'a de bande que si elle vient du même ajustement hybrid-drt."),
+        ],
+    },
+    "pfrt_ensemble": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "Les 11 DRT de l'ensemble PFRT, colorées par la force de "
+             "régularisation (faible = DRT détaillée, forte = DRT lissée)."),
+            ("Comment il est calculé", "Même spectre, même modèle hybrid-drt ; seule la force de "
+             "régularisation change (× 1/facteur, facteurs logspace(−1, 1, 11))."),
+            ("Comment le lire", "Un pic présent dans toutes les couleurs est robuste ; un pic qui n'apparaît "
+             "qu'aux faibles régularisations peut être du bruit suivi par le modèle."),
+            ("Ce qu'il faut surveiller", "Des pics qui fusionnent quand la régularisation augmente : la "
+             "séparation des deux processus est fragile."),
+            ("Limites", "Toutes les courbes n'ont pas le même poids : voir le graphique de sensibilité."),
+        ],
+    },
+    "pfrt_sensitivity": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "Les mêmes DRT, colorées et épaissies selon leur poids a "
+             "posteriori relatif (1 = l'ajustement le plus plausible)."),
+            ("Comment il est calculé", "Poids = vraisemblance marginale × loi a priori sur ln(facteur) "
+             "(défauts amont de hybrid-drt : moyenne −4, écart-type 0,5, facteur effectif 0,5)."),
+            ("Comment le lire", "Les courbes épaisses dominent le PFRT ; si elles se ressemblent, la DRT est "
+             "peu sensible à la régularisation."),
+            ("Ce qu'il faut surveiller", "Plusieurs courbes de poids élevé très différentes : DRT mal "
+             "déterminée, interpréter les détails avec prudence."),
+            ("Limites", "Les poids dépendent de la loi a priori choisie par hybrid-drt."),
+        ],
+    },
+    "bayes_factors": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "Pour chaque modèle discret à Q processus, son facteur de Bayes "
+             "normalisé B (1 = le plus plausible) selon trois critères ; celui utilisé est en gras."),
+            ("Comment il est calculé", "Dual fit hybrid-drt : modèles à Q éléments de Havriliak-Negami "
+             "construits à partir de la DRT, puis comparés par BIC (k·ln n − 2 ln L), LML (évidence "
+             "bayésienne) ou leur combinaison. Ajouter un processus améliore TOUJOURS l'ajustement ; le "
+             "critère pénalise la complexité."),
+            ("Comment le lire", "B < 0,05 : modèle nettement écarté. Le Q retenu est celui où B = 1 pour le "
+             "critère utilisé."),
+            ("Ce qu'il faut surveiller", "Deux Q voisins à B proches de 1, ou des critères en désaccord : le "
+             "nombre de processus n'est pas tranché par les données."),
+            ("Limites", "Les éléments de Havriliak-Negami sont un choix de forme ; BIC favorise les modèles "
+             "simples, LML est une approximation."),
+        ],
+    },
+    "dual_decomposition": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "Le meilleur modèle du dual fit décomposé : la γ de chaque "
+             "processus colorée, leur total en pointillé gris, la DRT en noir."),
+            ("Comment il est calculé", "γ de chaque élément de Havriliak-Negami Z = R/(1 + (jωτ0)^β)^α du "
+             "modèle retenu ; éléments à moins de 0,10 décade fusionnés."),
+            ("Comment le lire", "Total proche de la DRT : la décomposition rend bien compte du spectre. τ0, R, "
+             "α, β de chaque processus sont dans la table."),
+            ("Ce qu'il faut surveiller", "Un processus quasi RC idéal (β ≥ 0,98) a un pic très étroit et très "
+             "haut : l'axe est plafonné à 1,6 × max γ et ces pics coupés sont signalés — leur aire reste juste."),
+            ("Limites", "Un processus hors de la fenêtre mesurée (voir la table) n'est pas une mesure."),
+        ],
+    },
+    "fits_nyquist": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "Le Nyquist mesuré (points) et trois modèles : la reconstruction "
+             "par la DRT, le circuit RC à τ fixés aux pics, et le circuit équivalent ajusté. Axes à la même "
+             "échelle (un demi-cercle reste un demi-cercle)."),
+            ("Comment il est calculé", "Reconstruction DRT : Z de la DRT ajustée. Circuit RC : R∞ + jωL + "
+             "Σ R/(1 + jωτ), τ aux pics (table des pics). Circuit ajusté : fit pondéré du circuit choisi."),
+            ("Comment le lire", "La RMS de chaque modèle est en légende : la DRT reproduit en général le "
+             "spectre au niveau du bruit ; un circuit qui s'en écarte nettement est mal choisi."),
+            ("Ce qu'il faut surveiller", "Écarts systématiques à basse fréquence (diffusion mal modélisée) "
+             "ou à haute fréquence (inductance, câblage)."),
+            ("Limites", "Le circuit RC à τ fixés ne décrit pas un arc dispersé (CPE) : il sert de contrôle "
+             "des R des pics, pas de modèle physique."),
+        ],
+    },
+    "fit_residuals": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "Les résidus (Z − Ẑ)/|Z| en % de chaque modèle, pour la partie "
+             "réelle, la partie imaginaire et le module, en fonction de la fréquence."),
+            ("Comment il est calculé", "Différence point à point entre la mesure et chaque modèle du "
+             "graphique de Nyquist, rapportée au module mesuré."),
+            ("Comment le lire", "Des résidus au niveau du bruit (≈ 0,5–1 %) et sans tendance : modèle "
+             "adéquat. Une forme en S ou en vague : un processus manque ou est mal décrit."),
+            ("Ce qu'il faut surveiller", "Résidus qui croissent aux extrémités de la plage (artefacts "
+             "instrumentaux, dérive) ; comparer avec les résidus Kramers-Kronig."),
+            ("Limites", "Les résidus d'un modèle très flexible (DRT) peuvent être petits même pour des "
+             "données non conformes : c'est le rôle du test KK."),
+        ],
+    },
+    "kk": KK_HOW_TO_READ,
+    "replicates_drt": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "La DRT de chaque réplicat, la moyenne de ces DRT ± leur "
+             "écart-type, et la DRT du spectre moyen du groupe."),
+            ("Comment il est calculé", "DRT des réplicats ramenées sur la grille τ du spectre moyen "
+             "(interpolation en ln τ), moyenne et écart-type point par point (ddof = 1)."),
+            ("Comment le lire", "Une bande étroite et des pics alignés : mesures reproductibles. La DRT du "
+             "spectre moyen doit rester dans la bande."),
+            ("Ce qu'il faut surveiller", "Un réplicat isolé (mesure défectueuse, dérive) ; un pic présent dans "
+             "certains réplicats seulement (voir la table de reproductibilité)."),
+            ("Limites", "DRT d'une moyenne ≠ moyenne des DRT (la DRT n'est pas linéaire à cause de la "
+             "régularisation) ; avec un seul réplicat, pas d'écart-type."),
+        ],
+    },
+    "replicates_nyquist": {
+        "title": "ℹ️ Comment lire ce graphique",
+        "sections": [
+            ("Ce que montre le graphique", "Le Nyquist de chaque réplicat et du spectre moyen du groupe, "
+             "axes à la même échelle."),
+            ("Comment il est calculé", "Données nettoyées ; spectre moyen = moyenne point par point des "
+             "réplicats (celui qu'ajuste l'analyse)."),
+            ("Comment le lire", "Des arcs superposés : réplicats cohérents ; un décalage d'ensemble = "
+             "changement de l'électrode entre deux mesures."),
+            ("Ce qu'il faut surveiller", "Un réplicat qui dérive dans un sens régulier (r1 → r3) : système "
+             "non stationnaire, le verdict KK peut le signaler."),
+            ("Limites", "Graphique de contrôle : il ne quantifie rien."),
+        ],
+    },
+}

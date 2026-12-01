@@ -165,6 +165,14 @@ def test_display_groups_are_ordered_and_filtered():
     assert [x["step"] for x in c] == ["probe", "conc_1"] and len(c[0]["curves"]) == 2
 
 
+_MAIN_TABS = ["DRT", "Rct (fit Randles)", "Étalonnage EIS", "CV", "Étalonnage CV"]
+
+
+def _main_tabs(at) -> list:
+    """Onglets principaux, dans l'ordre (``at.tabs`` contient aussi les sous-onglets DRT)."""
+    return [t.label for t in at.tabs if t.label in _MAIN_TABS]
+
+
 def test_analysis_page_runs_in_background_then_shows_tabs(monkeypatch):
     """Lancer l'analyse → progression → onglets DRT / Rct (exécuteur synchrone, sans DRT)."""
     monkeypatch.setenv("EIS_EXECUTOR", "sync")
@@ -186,7 +194,7 @@ def test_analysis_page_runs_in_background_then_shows_tabs(monkeypatch):
     res = at.session_state["results"]
     assert res is not None and len(res.eis.groups) == 4
     assert not at.exception
-    assert [t.label for t in at.tabs][:5] == ["DRT", "Rct (fit Randles)", "Étalonnage EIS", "CV", "Étalonnage CV"]
+    assert _main_tabs(at) == _MAIN_TABS
     # Les onglets d'étalonnage sont rendus (2 réplicats/étape → moyennes ± écart-type).
     assert len(at.get("plotly_chart")) >= 4      # DRT, Rct, étalonnage EIS, CV, étalonnage CV
     assert len(res.cv) == 8
@@ -233,7 +241,16 @@ def test_archive_reload_shows_results_without_recomputing(monkeypatch):
     at.run()
     assert not at.exception
     assert any("archive" in i.value for i in at.info)
-    assert [t.label for t in at.tabs][:5] == ["DRT", "Rct (fit Randles)", "Étalonnage EIS", "CV", "Étalonnage CV"]
+    assert _main_tabs(at) == _MAIN_TABS
+    # Sous-onglets de l'onglet DRT (at.tabs aplatit les onglets imbriqués), chacun avec ses figures,
+    # leurs menus « Comment lire » et leurs boutons CSV — calculs optionnels non lancés : message + bouton.
+    from ui.drt_tabs import SUBTABS
+    labels = [t.label for t in at.tabs]
+    assert all(lab in labels for lab in SUBTABS)
+    assert sum(e.label.startswith("ℹ️ Comment lire") for e in at.expander) >= 9      # 7 figures + 2 tables
+    assert sum(b.label.startswith("⬇️ Télécharger les données") for b in at.get("download_button")) >= 7
+    assert any("Lancer : PFRT" in b.label for b in at.button) and any("Lancer : Dual fit" in b.label for b in at.button)
+    assert any("Guide de lecture de la DRT" in e.label for e in at.expander)
 
 
 def test_optional_drt_computations_run_from_the_drt_tab(monkeypatch):
