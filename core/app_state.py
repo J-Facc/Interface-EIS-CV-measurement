@@ -22,7 +22,7 @@ from typing import MutableMapping
 EXPERIMENT = "experiment"
 RAW_FILES = "raw_files"              # {file_id: {"name", "content" (bytes), "kind"}}
 ASSIGNMENT = "assignment"            # [dict] — lignes de la table d'assignation
-EXCLUDED_POINTS = "excluded_points"  # {file_id: [indices de points EIS retirés]}
+EXCLUDED_POINTS = "excluded_points"  # {file_id: [indices de points EIS/CV retirés]}
 MEASUREMENTS = "measurements"        # [Measurement] nettoyées, ou None
 CLEANING_REPORT = "cleaning_report"  # [Issue] du dernier nettoyage
 ANALYSIS_RUN = "analysis_run"        # core.analysis.AnalysisRun en cours, ou None

@@ -52,6 +52,28 @@ def cv_figure(groups: list, title: str = "Voltammétrie cyclique", theme_mode: s
     return fig
 
 
+def cv_points_figure(E, I, excluded=None, title: str = "", theme_mode: str = "light") -> go.Figure:
+    """I(E) d'UNE CV nettoyée (cycle retenu), points sélectionnables (lasso/boîte) ; les points
+    exclus sont dessinés en croix rouges. ``point_index`` de la sélection = indice du point.
+    I en ampères, affiché en µA."""
+    from plotting.theme import apply_theme_to_figure
+
+    E, I = np.asarray(E, dtype=float), np.asarray(I, dtype=float) * 1e6
+    excluded = sorted({int(i) for i in (excluded or []) if 0 <= int(i) < len(E)})
+    fig = go.Figure(go.Scatter(
+        x=E, y=I, mode="lines+markers", name="points", customdata=np.arange(len(E)),
+        marker=dict(size=4), line=dict(width=1),
+        hovertemplate="E = %{x:.4f} V<br>I = %{y:.4g} µA<br>point n° %{customdata}<extra></extra>",
+    ))
+    if excluded:
+        fig.add_trace(go.Scatter(x=E[excluded], y=I[excluded], mode="markers", name="exclus",
+                                 marker=dict(symbol="x", size=9, color="red"), hoverinfo="skip"))
+    fig.update_layout(title=title, xaxis_title="E (V)", yaxis_title="I (µA)", dragmode="lasso",
+                      height=420, hovermode="closest")
+    apply_theme_to_figure(fig, theme_mode)
+    return fig
+
+
 def _rgba(color: str, alpha: float) -> str:
     if color.startswith("#"):
         h = color.lstrip("#")

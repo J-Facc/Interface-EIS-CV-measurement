@@ -6,6 +6,8 @@ est lue dans les noms (``core/folder_import.py``) et reste corrigeable dans le t
 fichiers isolés peuvent encore être déposés (pré-remplissage indicatif).
 
 Aucune physique ici : détection, contrôles et nettoyage viennent de ``core/assignment.py``.
+Nettoyage : revue graphe par graphe des spectres EIS et des courbes CV — retrait de points
+(portion de courbe) au lasso, ou suppression d'un réplicat entier (colonne « Exclure »).
 Produit ``state.MEASUREMENTS`` (réplicats conservés individuellement), seule entrée des pages
 suivantes.
 """
@@ -21,6 +23,7 @@ from core.assignment import (
     LEVEL_ERROR,
     AssignmentRow,
     check_assignment,
+    load_cv_base,
     load_eis_base,
     clean_files,
     detect_kind,
@@ -30,9 +33,10 @@ from core.assignment import (
     step_options,
 )
 from core.config import config_to_dict, load_config
-from core.experiment import KIND_EIS, KINDS, Channel, Experiment, format_concentration
+from core.experiment import KIND_CV, KIND_EIS, KINDS, Channel, Experiment, format_concentration
 from core.folder_import import EXTENSIONS, import_channel_folder, reassign_steps, same_concentrations
 from core.mpr_converter import is_mpr, mpr_to_csv_bytes
+from plotting.cv_plots import cv_points_figure
 from plotting.eis_plots import nyquist_points_figure
 from ui import nav
 from core import app_state as S
@@ -169,7 +173,8 @@ def _assignment_editor(exp) -> list:
     rows = [AssignmentRow.from_dict(d) for d in st.session_state[S.ASSIGNMENT]]
     df = pd.DataFrame([r.to_dict() for r in rows])
     view = df[list(_COLS)].rename(columns=_COLS)
-    key = "assign_" + hashlib.sha256("|".join(df["file_id"]).encode()).hexdigest()[:10]
+    key = ("assign_" + hashlib.sha256("|".join(df["file_id"]).encode()).hexdigest()[:10]
+           + f"_{st.session_state.get(_ASSIGN_GEN, 0)}")
     edited = st.data_editor(
         view, key=key, hide_index=True, width="stretch", num_rows="fixed",
         disabled=["Fichier", "Détecté"],
@@ -195,7 +200,11 @@ def _assignment_editor(exp) -> list:
 
 
 _CACHE = "_eis_base_cache"   # {(file_id, fréquences parasites): (data, warnings)} — lecture unique
-_WALK = "imp_walk_idx"
+_CV_CACHE = "_cv_base_cache"  # {file_id: (data, warnings)} des CV (cycle retenu) — lecture unique
+_WALK = "imp_walk_idx"        # position dans la revue EIS
+_WALK_CV = "imp_walk_idx_cv"  # position dans la revue CV
+_WALK_KIND = "imp_walk_kind"
+_ASSIGN_GEN = "_assign_gen"   # change la clé du tableau d'assignation quand la revue modifie « Exclure »
 
 
 def _eis_cache(config: dict) -> tuple:
@@ -208,36 +217,76 @@ def _eis_cache(config: dict) -> tuple:
     return cache, cfg_key
 
 
-def _walk_rows(rows: list) -> list:
+def _cv_cache(config: dict, rows: list) -> dict:
+    """Cache des CV déjà lues. Il dépend du cycle conservé : si celui-ci change, les indices de
+    points CV retirés à la main ne désignent plus les mêmes points — ils sont abandonnés."""
+    cycle = str(config["cv"]["cycle"])
+    cache = st.session_state.setdefault(_CV_CACHE, {})
+    if cache.get("__cfg__") != cycle:
+        if "__cfg__" in cache:
+            cv_ids = {r.file_id for r in rows if r.kind == KIND_CV}
+            for fid in cv_ids:
+                st.session_state[S.EXCLUDED_POINTS].pop(fid, None)
+        cache.clear()
+        cache["__cfg__"] = cycle
+    return cache
+
+
+def _walk_rows(rows: list, kind: str = KIND_EIS) -> list:
+    """Courbes à revoir (réplicats supprimés compris, pour pouvoir les rétablir)."""
     from core.experiment import step_sort_key
-    eis = [r for r in rows if r.kind == KIND_EIS and not r.exclude and r.step]
-    return sorted(eis, key=lambda r: (r.channel or 0, r.electrode or 0, step_sort_key(r.step), r.replicate or 0))
+    sel = [r for r in rows if r.kind == kind and r.step]
+    return sorted(sel, key=lambda r: (r.channel or 0, r.electrode or 0, step_sort_key(r.step), r.replicate or 0))
+
+
+def _set_exclude(file_id: str, value: bool) -> None:
+    """Supprime (ou rétablit) un réplicat entier : colonne « Exclure » de l'assignation."""
+    for d in st.session_state[S.ASSIGNMENT]:
+        if d["file_id"] == file_id:
+            d["exclude"] = bool(value)
+    st.session_state[_ASSIGN_GEN] = st.session_state.get(_ASSIGN_GEN, 0) + 1
+    S.invalidate_measurements(st.session_state)
+    st.session_state["_walk_dirty"] = True
+
+
+def _load_base(r, kind: str, config: dict, rows: list):
+    raw = st.session_state[S.RAW_FILES]
+    cache = _eis_cache(config)[0] if kind == KIND_EIS else _cv_cache(config, rows)
+    if r.file_id not in cache:
+        try:
+            content = raw[r.file_id]["content"]
+            cache[r.file_id] = (load_eis_base(content, r.filename, config) if kind == KIND_EIS
+                                else load_cv_base(content, r.filename, config["cv"]["cycle"]))
+        except (ValueError, KeyError) as exc:
+            cache[r.file_id] = exc if isinstance(exc, ValueError) else ValueError(f"« {r.filename} » : contenu introuvable.")
+    return cache[r.file_id]
 
 
 @st.fragment
 def _cleaning_walkthrough(rows: list, config: dict) -> None:
-    """Un spectre à la fois : sélection au lasso → « Valider la suppression » passe au suivant ;
-    « Précédent » / « Suivant » pour naviguer. Fragment : seules ces actions sont recalculées."""
-    walk = _walk_rows(rows)
-    if not walk:
+    """Une courbe à la fois (EIS ou CV) : sélection au lasso → « Valider la suppression » passe à
+    la suivante ; « Supprimer ce réplicat » écarte la courbe entière ; « Précédent » / « Suivant »
+    pour naviguer. Fragment : seules ces actions sont recalculées."""
+    kinds = [k for k in (KIND_EIS, KIND_CV) if _walk_rows(rows, k)]
+    if not kinds:
         return
-    cache, _ = _eis_cache(config)
+    if st.session_state.get(_WALK_KIND) not in kinds:
+        st.session_state[_WALK_KIND] = kinds[0]
+    labels = {KIND_EIS: "Spectres EIS", KIND_CV: "Courbes CV"}
+    kind = st.radio("Courbes à nettoyer", kinds, key=_WALK_KIND, horizontal=True,
+                    format_func=lambda k: labels[k])
+    walk = _walk_rows(rows, kind)
+    idx_key = _WALK if kind == KIND_EIS else _WALK_CV
+    noun = "Spectre" if kind == KIND_EIS else "Courbe CV"
     n = len(walk)
-    i = min(max(int(st.session_state.get(_WALK, 0)), 0), n - 1)
+    i = min(max(int(st.session_state.get(idx_key, 0)), 0), n - 1)
     r = walk[i]
-    raw = st.session_state[S.RAW_FILES]
-    if r.file_id not in cache:
-        try:
-            cache[r.file_id] = load_eis_base(raw[r.file_id]["content"], r.filename, config)
-        except ValueError as exc:
-            cache[r.file_id] = exc
-    base = cache[r.file_id]
     excluded = st.session_state[S.EXCLUDED_POINTS].get(r.file_id, [])
-    st.progress((i + 1) / n, text=f"Spectre {i + 1} / {n} — canal {r.channel} · électrode {r.electrode} · "
+    st.progress((i + 1) / n, text=f"{noun} {i + 1} / {n} — canal {r.channel} · électrode {r.electrode} · "
                                    f"{r.step} · réplicat {r.replicate} — {r.filename}")
 
     def go(k):
-        st.session_state[_WALK] = min(max(k, 0), n - 1)
+        st.session_state[idx_key] = min(max(k, 0), n - 1)
 
     def validate(fid, points, k):
         if points:
@@ -252,29 +301,53 @@ def _cleaning_walkthrough(rows: list, config: dict) -> None:
         S.invalidate_measurements(st.session_state)
         st.session_state["_walk_dirty"] = True
 
+    def drop_replicate(fid, k):
+        _set_exclude(fid, True)
+        go(k)
+
+    base = _load_base(r, kind, config, rows)
+    sel = []
+    if r.exclude:
+        st.warning("🗑️ Réplicat supprimé : cette courbe est ignorée au nettoyage. « Rétablir ce réplicat » "
+                   "pour la réintégrer.")
     if isinstance(base, Exception):
         st.error(str(base))
-        sel = []
     else:
         data = base[0]
-        fig = nyquist_points_figure(data["f"], data["Zre"], data["Zim"], excluded,
-                                    title="Sélectionnez au lasso les points à supprimer",
-                                    theme_mode=st.session_state[S.THEME])
-        event = st.plotly_chart(fig, key=f"imp_walk_chart_{r.file_id}", on_select="rerun", width="stretch")
-        sel = []
-        if event and getattr(event, "selection", None) and event.selection.points:
-            sel = sorted({p["point_index"] for p in event.selection.points if p.get("curve_number", 0) == 0})
-    c1, c2, c3, c4 = st.columns([1, 2, 2, 1])
+        title = ("Réplicat supprimé — aperçu" if r.exclude
+                 else "Sélectionnez au lasso les points à supprimer")
+        if kind == KIND_EIS:
+            fig = nyquist_points_figure(data["f"], data["Zre"], data["Zim"], excluded, title=title,
+                                        theme_mode=st.session_state[S.THEME])
+        else:
+            fig = cv_points_figure(data["E"], data["I"], excluded, title=title,
+                                   theme_mode=st.session_state[S.THEME])
+        if r.exclude:
+            st.plotly_chart(fig, key=f"imp_walk_chart_{r.file_id}", width="stretch")
+        else:
+            event = st.plotly_chart(fig, key=f"imp_walk_chart_{r.file_id}", on_select="rerun", width="stretch")
+            if event and getattr(event, "selection", None) and event.selection.points:
+                sel = sorted({p["point_index"] for p in event.selection.points if p.get("curve_number", 0) == 0})
+    c1, c2, c3, c4, c5 = st.columns([1, 2, 2, 2, 1])
     c1.button("⬅️ Précédent", disabled=i == 0, key="imp_walk_prev", width="stretch", on_click=go, args=(i - 1,))
     label = (f"✅ Supprimer {len(sel)} point(s) et passer au suivant" if sel
              else "✅ Valider (aucun point supprimé) et passer au suivant")
     c2.button(label, type="primary", key="imp_walk_ok", width="stretch", on_click=validate,
-              args=(r.file_id, sel, i + 1))
-    c3.button("↩️ Restaurer les points de ce spectre", disabled=not excluded, key="imp_walk_restore",
-              width="stretch", on_click=restore, args=(r.file_id,))
-    c4.button("Suivant ➡️", disabled=i == n - 1, key="imp_walk_next", width="stretch", on_click=go, args=(i + 1,))
-    n_ex = sum(1 for w in walk if st.session_state[S.EXCLUDED_POINTS].get(w.file_id))
-    st.caption(f"{len(excluded)} point(s) supprimé(s) sur ce spectre · {n_ex} spectre(s) modifié(s) sur {n}.")
+              args=(r.file_id, sel, i + 1), disabled=r.exclude)
+    c3.button("↩️ Restaurer les points de cette courbe", disabled=not excluded or r.exclude,
+              key="imp_walk_restore", width="stretch", on_click=restore, args=(r.file_id,))
+    if r.exclude:
+        c4.button("♻️ Rétablir ce réplicat", key="imp_walk_keep", width="stretch",
+                  on_click=_set_exclude, args=(r.file_id, False))
+    else:
+        c4.button("🗑️ Supprimer ce réplicat", key="imp_walk_drop", width="stretch",
+                  help="Écarte la courbe entière du nettoyage (colonne « Exclure » du tableau).",
+                  on_click=drop_replicate, args=(r.file_id, i + 1))
+    c5.button("Suivant ➡️", disabled=i == n - 1, key="imp_walk_next", width="stretch", on_click=go, args=(i + 1,))
+    n_ex = sum(1 for w in walk if not w.exclude and st.session_state[S.EXCLUDED_POINTS].get(w.file_id))
+    n_drop = sum(1 for w in walk if w.exclude)
+    st.caption(f"{len(excluded)} point(s) supprimé(s) sur cette courbe · {n_ex} courbe(s) modifiée(s) et "
+               f"{n_drop} réplicat(s) supprimé(s) sur {n}.")
     if st.session_state.pop("_walk_dirty", False):
         st.rerun()      # suppression : le reste de la page (mesures nettoyées) doit se mettre à jour
 
@@ -331,8 +404,9 @@ def render() -> None:
     _render_issues(issues)
 
     st.subheader("3. Nettoyage")
-    st.markdown("**Revue des spectres EIS** — un graphe à la fois ; les points sélectionnés au lasso sont "
-                "supprimés à la validation.")
+    st.markdown("**Revue des spectres EIS et des courbes CV** — un graphe à la fois : les points "
+                "sélectionnés au lasso (ou à la boîte) sont supprimés à la validation — une portion de "
+                "courbe — et « Supprimer ce réplicat » écarte la courbe entière (rétablissable).")
     if not has_errors(issues):
         _cleaning_walkthrough(rows, config)
     st.caption("EIS : séparateur auto, signe de Zim (EC-Lab), suppression des fréquences parasites "
@@ -343,8 +417,12 @@ def render() -> None:
         contents = {fid: v["content"] for fid, v in raw.items()}
         cache, _ = _eis_cache(config)
         eis_cache = {k: v for k, v in cache.items() if k != "__cfg__" and not isinstance(v, Exception)}
-        ms, report = clean_files(rows, contents, exp, config, st.session_state[S.EXCLUDED_POINTS], eis_cache)
+        cvc = _cv_cache(config, rows)
+        cv_cache = {k: v for k, v in cvc.items() if k != "__cfg__" and not isinstance(v, Exception)}
+        ms, report = clean_files(rows, contents, exp, config, st.session_state[S.EXCLUDED_POINTS], eis_cache,
+                                 cv_cache)
         cache.update(eis_cache)
+        cvc.update(cv_cache)
         S.invalidate_measurements(st.session_state)
         st.session_state[S.MEASUREMENTS] = ms or None
         st.session_state[S.CLEANING_REPORT] = [i for i in report if i not in issues]

@@ -10,7 +10,9 @@ nettoyage, un avertissement non. :func:`clean_files` produit les ``Measurement``
 * EIS : ``core.loader.load_spectrum`` (séparateur auto, signe de Zim EC-Lab, suppression
   des fréquences parasites 50/100 Hz, tri HF → BF), puis retrait des points exclus à la main ;
 * CV : ``core.cv_loader.load_cv_measurement`` (colonnes auto, courant en A, cycle retenu,
-  ordre chronologique).
+  ordre chronologique), puis retrait des points exclus à la main (portion de courbe).
+
+Un réplicat entier se supprime par la colonne « exclure » de sa ligne d'assignation.
 
 Les réplicats sont conservés individuellement (aucun moyennage ici).
 """
@@ -282,21 +284,53 @@ def clean_eis(content: bytes, label: str, config: Optional[dict] = None,
     ``base`` : résultat de :func:`load_eis_base` déjà calculé (cache) — évite de relire le fichier.
     """
     data, warnings = base if base is not None else load_eis_base(content, label, config)
-    warnings = list(warnings)
-    f, zr, zi = data["f"], data["Zre"], data["Zim"]
-    if excluded_points:
-        keep = np.ones(len(f), dtype=bool)
-        idx = [int(i) for i in excluded_points if 0 <= int(i) < len(f)]
-        keep[idx] = False
-        f, zr, zi = f[keep], zr[keep], zi[keep]
-        warnings.append(f"{len(idx)} point(s) retiré(s) à la main.")
-        if len(f) < 5:
-            raise ValueError(f"Fichier {label} : moins de 5 points après retrait des points exclus.")
-    return {"f": f, "Zre": zr, "Zim": zi}, warnings
+    data, n = _drop_points(data, excluded_points, label)
+    warnings = list(warnings) + ([f"{n} point(s) retiré(s) à la main."] if n else [])
+    return data, warnings
+
+
+def _drop_points(arrays: dict, excluded_points, label: str) -> tuple:
+    """Retire les indices ``excluded_points`` de toutes les colonnes de ``arrays`` (même longueur).
+
+    Returns: (arrays filtrés, nombre de points retirés). Raises: ValueError si < 5 points restent.
+    """
+    n = len(next(iter(arrays.values())))
+    idx = sorted({int(i) for i in (excluded_points or []) if 0 <= int(i) < n})
+    if not idx:
+        return arrays, 0
+    keep = np.ones(n, dtype=bool)
+    keep[idx] = False
+    if keep.sum() < 5:
+        raise ValueError(f"Fichier {label} : moins de 5 points après retrait des points exclus.")
+    return {k: np.asarray(v)[keep] for k, v in arrays.items()}, len(idx)
+
+
+def load_cv_base(content: bytes, label: str, cycle="last") -> tuple:
+    """(data {"E","I","cycle"}, warnings) d'une CV nettoyée AVANT retrait manuel de points
+    (cycle retenu, ordre chronologique) — à mettre en cache, comme :func:`load_eis_base`."""
+    d = load_cv_measurement(content, label, cycle)
+    warns = d["warnings"] + ([f"cycle {d['cycle_kept']} conservé sur {len(d['cycles'])}."]
+                             if len(d["cycles"]) > 1 else [])
+    return {"E": np.asarray(d["E"], float), "I": np.asarray(d["I"], float),
+            "cycle": np.asarray(d["cycle"], float)}, warns
+
+
+def clean_cv(content: bytes, label: str, cycle="last", excluded_points: Optional[list] = None,
+             base: Optional[tuple] = None) -> tuple:
+    """(data {"E","I","cycle"}, warnings) d'une CV nettoyée, points exclus retirés.
+
+    Les indices de ``excluded_points`` portent sur la courbe du cycle retenu (ordre chronologique).
+    ``base`` : résultat de :func:`load_cv_base` déjà calculé (cache).
+    """
+    data, warnings = base if base is not None else load_cv_base(content, label, cycle)
+    data, n = _drop_points(data, excluded_points, label)
+    warnings = list(warnings) + ([f"{n} point(s) retiré(s) à la main."] if n else [])
+    return data, warnings
 
 
 def clean_files(rows: list, contents: dict, experiment: Experiment, config: Optional[dict] = None,
-                excluded_points: Optional[dict] = None, eis_cache: Optional[dict] = None) -> tuple:
+                excluded_points: Optional[dict] = None, eis_cache: Optional[dict] = None,
+                cv_cache: Optional[dict] = None) -> tuple:
     """Nettoie les fichiers assignés (non exclus).
 
     Args:
@@ -304,8 +338,9 @@ def clean_files(rows: list, contents: dict, experiment: Experiment, config: Opti
         contents: {file_id: bytes} (les .mpr ont déjà été convertis en texte).
         experiment: configuration validée.
         config: config de l'app (fréquences parasites, cycle CV).
-        excluded_points: {file_id: [indices]} de points EIS retirés à la main.
+        excluded_points: {file_id: [indices]} de points retirés à la main (EIS et CV).
         eis_cache: {file_id: (data, warnings)} de :func:`load_eis_base` déjà lus (réutilisés).
+        cv_cache: {file_id: (data, warnings)} de :func:`load_cv_base` déjà lus (réutilisés).
 
     Returns:
         (measurements triées, issues) — un fichier illisible est signalé, les autres sont gardés.
@@ -333,10 +368,12 @@ def clean_files(rows: list, contents: dict, experiment: Experiment, config: Opti
                         eis_cache[r.file_id] = base
                 data, warns = clean_eis(content, r.filename, config, excluded_points.get(r.file_id), base)
             else:
-                d = load_cv_measurement(content, r.filename, cycle)
-                data = {"E": d["E"], "I": d["I"], "cycle": d["cycle"]}
-                warns = d["warnings"] + ([f"cycle {d['cycle_kept']} conservé sur {len(d['cycles'])}."]
-                                         if len(d["cycles"]) > 1 else [])
+                base = (cv_cache or {}).get(r.file_id)
+                if base is None:
+                    base = load_cv_base(content, r.filename, cycle)
+                    if cv_cache is not None:
+                        cv_cache[r.file_id] = base
+                data, warns = clean_cv(content, r.filename, cycle, excluded_points.get(r.file_id), base)
         except ValueError as exc:
             issues.append(Issue(LEVEL_ERROR, f"« {r.filename} » : {exc}", r.file_id))
             log.warning(f"Nettoyage impossible de {r.filename} : {exc}")

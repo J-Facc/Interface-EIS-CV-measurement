@@ -72,9 +72,10 @@ Cinq pages, dans l'ordre :
    1e-18 M), à n'importe quelle position — ex. `10-18_w3_01_CV_C01.mpr`. `.mpr` converti ;
    `.txt/.csv/.mpt` aussi lus. Les autres fichiers (autres techniques, réglages, journaux…) sont
    ignorés. Les concentrations trouvées peuvent être adoptées pour le canal ; le tableau
-   d'assignation reste corrigeable ; contrôles de cohérence, revue des spectres EIS graphe par graphe
-   (sélection au lasso → suppression et spectre suivant, boutons Précédent/Suivant), puis
-   nettoyage. Les réplicats sont conservés individuellement.
+   d'assignation reste corrigeable ; contrôles de cohérence, revue des spectres EIS **et des courbes
+   CV** graphe par graphe (sélecteur EIS / CV ; sélection au lasso → suppression d'une portion de
+   courbe et courbe suivante ; « Supprimer ce réplicat » écarte la courbe entière, rétablissable ;
+   boutons Précédent/Suivant), puis nettoyage. Les réplicats sont conservés individuellement.
 3. **Visualisation** — **par électrode**. Menu « Électrode » : **vue synthétique** par défaut
    (courbes moyennes de chaque électrode et de chaque étape, zone d'erreur ± écart-type, filtre
    Tout / Bare / Probe / Concentrations), ou une électrode : ses réplicats puis ses moyennes, en CV,
