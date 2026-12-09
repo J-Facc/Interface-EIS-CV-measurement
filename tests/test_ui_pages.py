@@ -363,6 +363,25 @@ def test_import_page_with_one_folder_per_channel():
     assert at.session_state["imp_walk_idx"] == 2
     at.button(key="imp_walk_prev").click().run()
     assert at.session_state["imp_walk_idx"] == 1 and not at.exception
+    # Suppression d'un réplicat EIS entier depuis la revue, puis rétablissement.
+    at.button(key="imp_walk_drop").click().run()
+    assert not at.exception and at.session_state["imp_walk_idx"] == 2
+    dropped = [d for d in at.session_state[S.ASSIGNMENT] if d["exclude"]]
+    assert len(dropped) == 1 and dropped[0]["kind"] == "EIS"
+    fid = dropped[0]["file_id"]
+    at.button(key="imp_walk_prev").click().run()
+    at.button(key="imp_walk_keep").click().run()
+    assert not at.exception
+    assert not next(d for d in at.session_state[S.ASSIGNMENT] if d["file_id"] == fid)["exclude"]
+    # Revue des CV : même parcours, réplicat CV supprimé.
+    at.radio(key="imp_walk_kind").set_value("CV").run()
+    assert not at.exception
+    at.button(key="imp_walk_ok").click().run()
+    assert at.session_state["imp_walk_idx_cv"] == 1
+    at.button(key="imp_walk_drop").click().run()
+    assert not at.exception
+    dropped = [d for d in at.session_state[S.ASSIGNMENT] if d["exclude"]]
+    assert len(dropped) == 1 and dropped[0]["kind"] == "CV"
     next(b for b in at.button if "Nettoyer" in b.label).click().run()
     assert not at.exception
-    assert len(at.session_state[S.MEASUREMENTS]) == 16
+    assert len(at.session_state[S.MEASUREMENTS]) == 15

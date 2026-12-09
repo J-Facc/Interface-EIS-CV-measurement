@@ -10,8 +10,10 @@ from core.assignment import (
     LEVEL_WARNING,
     AssignmentRow,
     check_assignment,
+    clean_cv,
     clean_files,
     detect_kind,
+    load_cv_base,
     guess_from_filename,
     guess_rows,
     has_errors,
@@ -133,6 +135,44 @@ def test_clean_keeps_every_replicate_and_removes_excluded_points(exp):
     cv = next(m for m in ms if m.kind == "CV")
     assert set(cv.data) == {"E", "I", "cycle"} and np.all(cv.data["cycle"] == 2)  # dernier cycle
     assert any("cycle 2 conservé" in w for w in cv.warnings)
+
+
+def test_clean_removes_a_portion_of_a_cv_curve(exp):
+    """Points CV retirés à la main : indices sur le cycle retenu, ordre chronologique conservé."""
+    content = CV_FILE.read_bytes()
+    (base, _) = load_cv_base(content, "cv", "last")
+    n = len(base["E"])
+    portion = list(range(10, 30))
+    rows = [_row("cv", kind="CV"), _row("cv2", kind="CV", rep=2)]
+    ms, issues = clean_files(rows, {"cv": content, "cv2": content}, exp, make_config(),
+                             excluded_points={"cv": portion})
+    assert not has_errors(issues)
+    cv1, cv2 = sorted((m for m in ms if m.kind == "CV"), key=lambda m: m.replicate)
+    assert len(cv1.data["E"]) == n - 20 and len(cv2.data["E"]) == n
+    keep = np.setdiff1d(np.arange(n), portion)
+    assert np.array_equal(cv1.data["E"], base["E"][keep]) and np.array_equal(cv1.data["I"], base["I"][keep])
+    assert any("20 point(s) retiré(s)" in w for w in cv1.warnings)
+    assert not any("retiré(s) à la main" in w for w in cv2.warnings)
+
+
+def test_clean_cv_refuses_a_curve_emptied_by_hand():
+    content = CV_FILE.read_bytes()
+    base = load_cv_base(content, "cv", "last")
+    n = len(base[0]["E"])
+    with pytest.raises(ValueError, match="moins de 5 points"):
+        clean_cv(content, "cv", "last", list(range(n - 3)), base)
+    data, _ = clean_cv(content, "cv", "last", [-1, n + 5], base)     # indices hors bornes ignorés
+    assert len(data["E"]) == n
+
+
+def test_a_whole_cv_or_eis_replicate_can_be_dropped(exp):
+    contents = {"p1": randles_file(1500.0, seed=1), "p2": randles_file(1500.0, seed=2),
+                "cv1": CV_FILE.read_bytes(), "cv2": CV_FILE.read_bytes()}
+    rows = [_row("p1"), _row("p2", rep=2, exclude=True), _row("cv1", kind="CV"),
+            _row("cv2", kind="CV", rep=2, exclude=True)]
+    ms, issues = clean_files(rows, contents, exp, make_config())
+    assert not has_errors(issues)
+    assert sorted((m.kind, m.replicate) for m in ms) == [("CV", 1), ("EIS", 1)]
 
 
 def test_clean_blocks_on_assignment_errors_and_reports_unreadable_files(exp):
